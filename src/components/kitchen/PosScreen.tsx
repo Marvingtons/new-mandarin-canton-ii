@@ -5,7 +5,8 @@ import type { Menu, MenuCategory, MenuItem } from "@/lib/menu/types";
 import { indexItems, isAvailable, itemSizes } from "@/lib/menu/types";
 import { resolveLinePrice } from "@/lib/cart/pricing";
 import { itemMatches, queryTerms } from "@/lib/menu/search";
-import { formatCents, taxCents } from "@/lib/money";
+import { formatCents } from "@/lib/money";
+import { DISCOUNT_PRESETS, POS_DISCOUNT_ID, discountIdOf, priceTotals } from "@/lib/orders/discount";
 import { formatPhoneAsTyped, formatPhoneNational, normalizePhone } from "@/lib/phone";
 import { staffPickupSlots, clockLabel, type PickupOptions } from "@/lib/order/pickup";
 import { isLunchService, LUNCH_END_MINUTES, LUNCH_START_MINUTES } from "@/lib/order/gates";
@@ -430,6 +431,9 @@ export default function PosScreen({
 
   const lunchNow = now ? isLunchService(now, pickupOptions) : false;
   const [lunchOverride, setLunchOverride] = useState(false);
+  /* 九折 10% off, whole order. Anyone can tap it; 改單 loads it from the order. */
+  const originalDiscountOn = editOrder ? discountIdOf(editOrder.totals) !== null : false;
+  const [discountOn, setDiscountOn] = useState(originalDiscountOn);
   const lunchOpen = lunchNow || lunchOverride;
 
   const slots = useMemo(
@@ -512,8 +516,13 @@ export default function PosScreen({
     [lines, index],
   );
   const subtotal = priced.reduce((n, p) => n + p.lineCents, 0);
-  const tax = taxRateBps == null ? 0 : taxCents(subtotal, taxRateBps);
-  const total = subtotal + tax;
+  /* 九折: the quote runs the server's own priceTotals (lib/orders/discount.ts),
+     so the panel and the ticket agree to the cent. The request carries only
+     the flag. */
+  const quote = priceTotals(subtotal, taxRateBps ?? 0, discountOn ? POS_DISCOUNT_ID : null);
+  const discountCents = quote.discountCents ?? 0;
+  const tax = taxRateBps == null ? 0 : quote.taxCents;
+  const total = quote.totalCents;
   const hasLunchLine = priced.some((p) => p.item?.lunchSpecial);
 
   const phoneCheck = phone.trim() ? normalizePhone(phone) : null;
@@ -528,7 +537,8 @@ export default function PosScreen({
     () => (editing ? diffOrderLines(diffShape(original), diffShape(lines)) : null),
     [editing, original, lines],
   );
-  const dirty = editDiff !== null && !isEmptyDiff(editDiff);
+  const discountMoved = editing !== null && editing !== undefined && discountOn !== originalDiscountOn;
+  const dirty = (editDiff !== null && !isEmptyDiff(editDiff)) || discountMoved;
   if (editing && lines.length > 0 && !dirty) missing.push("edit.noChanges");
   const canSubmit = editing
     ? lines.length > 0 && dirty && !submitting && taxRateBps != null
@@ -999,6 +1009,7 @@ export default function PosScreen({
     setPaymentNote("");
     setStaffNote("");
     setLunchOverride(false);
+    setDiscountOn(false);
     setLastPortion("individual");
     setIdempotencyKey(newKey());
     setReturning(null);
@@ -1032,6 +1043,7 @@ export default function PosScreen({
         editToken: token,
         lines: requestLines(lines, true),
         ...(lunchOverride && hasLunchLine && !lunchNow ? { lunchOverride: true } : {}),
+        ...(discountOn ? { discount: POS_DISCOUNT_ID } : {}),
         ...(editDone && printChange ? { printChange: true } : {}),
         ...(dryRun ? { dryRun: true } : {}),
       }),
@@ -1045,6 +1057,7 @@ export default function PosScreen({
       totals?: { totalCents: number };
       oldTotals?: { totalCents: number };
       print?: EditPreview["print"];
+      discount?: EditPreview["discount"];
     };
   }
 
@@ -1070,6 +1083,7 @@ export default function PosScreen({
           oldTotalCents: data.oldTotals.totalCents,
           newTotalCents: data.totals.totalCents,
           print: data.print,
+          discount: data.discount ?? null,
         },
       });
     } catch {
@@ -1127,6 +1141,7 @@ export default function PosScreen({
           ...(paymentNote.trim() ? { paymentNote: paymentNote.trim() } : {}),
           ...(staffNote.trim() ? { staffNote: staffNote.trim() } : {}),
           ...(lunchOverride && hasLunchLine && !lunchNow ? { lunchOverride: true } : {}),
+          ...(discountOn ? { discount: POS_DISCOUNT_ID } : {}),
           idempotencyKey,
         }),
       });
@@ -1704,6 +1719,11 @@ export default function PosScreen({
               <span>
                 {t("pos.subtotal")} {formatCents(subtotal)}
               </span>
+              {discountCents > 0 && (
+                <span data-discount-line>
+                  {t("pos.discountLine")} {formatCents(-discountCents)}
+                </span>
+              )}
               <span>
                 {t("pos.tax")} {formatCents(tax)}
               </span>
@@ -1716,7 +1736,9 @@ export default function PosScreen({
                 {t("pos.totalEn")}
               </span>
             </span>
-            <span className={`${s.v} ${s.num}`}>{formatCents(total)}</span>
+            <span className={`${s.v} ${s.num}`} data-ticket-total>
+              {formatCents(total)}
+            </span>
           </div>
           {editing && (
             <p className={`${s.was} ${s.num}`} data-was-total>
@@ -1732,6 +1754,20 @@ export default function PosScreen({
             <p className={s.alert}>{missing.map((k) => t(k)).join(" · ")}</p>
           )}
           <div className={s.footRow}>
+            <button
+              type="button"
+              onClick={() => setDiscountOn((on) => !on)}
+              aria-pressed={discountOn}
+              data-action="discount"
+              aria-label={t("pos.discountAria")}
+              title={t("pos.discountAria")}
+              className={`${s.addRice} ${s.discountBtn}`}
+            >
+              <span lang="zh-Hant" className={s.zh}>
+                {DISCOUNT_PRESETS[POS_DISCOUNT_ID].label}
+              </span>
+              <span className={`${s.en} ${s.num}`}>{DISCOUNT_PRESETS[POS_DISCOUNT_ID].labelEn}</span>
+            </button>
             {riceSide && (
               <button
                 type="button"

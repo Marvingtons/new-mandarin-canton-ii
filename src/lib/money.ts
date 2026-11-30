@@ -27,5 +27,15 @@ export function formatCents(cents: number): string {
  * turns a rate into money — nothing else may open-code it.
  */
 export function taxCents(subtotalCents: number, rateBps: number): number {
-  return Math.round((subtotalCents * rateBps) / 10000);
+  return basisPointsOf(subtotalCents, rateBps);
+}
+
+/**
+ * `rateBps` basis points of a non-negative cents amount, rounded HALF-UP to
+ * the cent: tax, and the POS 10% discount (lib/orders/discount.ts). Same exactness
+ * argument as taxCents above. The two names are one arithmetic so a rate can
+ * never be rounded two ways.
+ */
+export function basisPointsOf(cents: number, rateBps: number): number {
+  return Math.round((cents * rateBps) / 10000);
 }

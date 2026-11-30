@@ -22,6 +22,8 @@ export interface EditPreview {
   oldTotalCents: number;
   newTotalCents: number;
   print: "change" | "replace" | "none";
+  /** 九折 turned on or off by this edit; it prints on the register copy only. */
+  discount?: { beforeCents: number; afterCents: number } | null;
 }
 
 export default function EditConfirmSheet({
@@ -79,6 +81,13 @@ export default function EditConfirmSheet({
             <div className="max-h-[42vh] overflow-y-auto">
               <EditDiffList diff={preview.diff} />
             </div>
+            {preview.discount && (
+              <p data-edit-discount className="text-staff-body font-semibold">
+                {preview.discount.afterCents > 0
+                  ? `${t("edit.discountOn")} ${formatCents(-preview.discount.afterCents)}`
+                  : `${t("edit.discountOff")} ${formatCents(preview.discount.beforeCents)}`}
+              </p>
+            )}
             <div data-edit-total className="flex items-baseline justify-between gap-4 rounded-staff-control bg-staff-bg px-4 py-3">
               <span className="text-staff-body">{t("edit.confirm.total")}</span>
               <span className="whitespace-nowrap">

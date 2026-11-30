@@ -212,7 +212,7 @@ async function s1_handWorkedDay(m: Mods): Promise<void> {
 
   const r = await m.daily.readDailyReport({ tenantId: TENANT, businessDate: SAT, timezone: TIMEZONE });
   const b = (count: number, sub: number, charges: number, tax: number, total: number) => ({
-    count, subtotalCents: sub, chargesCents: charges, taxCents: tax, tipCents: 0, totalCents: total,
+    count, subtotalCents: sub, chargesCents: charges, discountCents: 0, discountCount: 0, taxCents: tax, tipCents: 0, totalCents: total,
   });
 
   eq("ORDERS Online = web #1 + #8", r.channels.web, b(2, 6400, 0, 561, 6961));
@@ -222,6 +222,22 @@ async function s1_handWorkedDay(m: Mods): Promise<void> {
   eq("TOTALS Online", r.columns.online, b(2, 6400, 0, 561, 6961));
   eq("TOTALS Store = phone + walk-in + dine-in", r.columns.store, b(3, 20900, 500, 1873, 23273));
   eq("TOTALS All", r.columns.all, b(5, 27300, 500, 2434, 30234));
+  {
+    // A day with no 折扣 keeps the code it had before discounts existed:
+    // the same report with the two new keys stripped from every bucket.
+    const strip = (x: Record<string, unknown>) => {
+      const { discountCents: _d, discountCount: _n, ...rest } = x;
+      void _d;
+      void _n;
+      return rest;
+    };
+    const old = JSON.parse(JSON.stringify(r)) as DailyReport;
+    for (const c of m.model.REPORT_CHANNELS) old.channels[c] = strip(old.channels[c] as unknown as Record<string, unknown>) as never;
+    for (const c of m.model.REPORT_COLUMNS) old.columns[c] = strip(old.columns[c] as unknown as Record<string, unknown>) as never;
+    old.cancelled = strip(old.cancelled as unknown as Record<string, unknown>) as never;
+    old.unprinted = strip(old.unprinted as unknown as Record<string, unknown>) as never;
+    eq("a day without 折扣 keeps its pre-discount code", m.model.reportCode(old), r.code);
+  }
   check(
     "charges and tax match the stored totals to the cent",
     r.columns.all.subtotalCents + r.columns.all.chargesCents === 3400 + 6700 + 9000 + 4000 + 1700 + 3000 &&
@@ -304,7 +320,9 @@ async function s2_fixtureDays(m: Mods): Promise<void> {
       scoped[which] = s;
     }
     const { online: on, store: st } = scoped;
-    const bucketKeys = ["count", "subtotalCents", "chargesCents", "taxCents", "tipCents", "totalCents"] as const;
+    const bucketKeys = [
+      "count", "subtotalCents", "chargesCents", "discountCents", "discountCount", "taxCents", "tipCents", "totalCents",
+    ] as const;
     const rowsOf = (r: DailyReport): Record<string, number> => {
       const out: Record<string, number> = {};
       for (const k of bucketKeys) {
@@ -480,7 +498,7 @@ async function s5_routes(m: Mods): Promise<void> {
   };
   check("GET answers the day", res.status === 200 && body.ok && body.date === SAT);
   eq("GET's numbers are the aggregate's", body.report.columns.all, {
-    count: 5, subtotalCents: 27300, chargesCents: 500, taxCents: 2434, tipCents: 0, totalCents: 30234,
+    count: 5, subtotalCents: 27300, chargesCents: 500, discountCents: 0, discountCount: 0, taxCents: 2434, tipCents: 0, totalCents: 30234,
   });
   check("GET says #1 is next and printing is set up", body.nextSequence === 1 && body.printable);
   const onlineRes = await m.sheet.GET(req(`/api/kitchen/reports/daily?date=${SAT}&scope=online`));
@@ -598,6 +616,78 @@ async function s5_routes(m: Mods): Promise<void> {
 
 /* ----------------------------------------------------------------- main -- */
 
+/* ------------------------------------------------------ 3c. 九折 discounts -- */
+
+const TUE = "2026-11-24";
+
+async function s3c_discounts(m: Mods): Promise<void> {
+  console.log("\n3c. 折扣 Discounts: Subtotal + Charges - Discounts + Tax = TOTAL on every scope");
+  const { priceTotals } = await import("../src/lib/orders/discount");
+  const RATE = 875;
+  const custom: OrderLine = { ...line("custom", 1, 500), nameEn: "Extra shrimp", nameZh: "加蝦", custom: true };
+  const day: ReportOrderRow[] = [
+    // web, no discount (the website cannot carry one)
+    { channel: "web", status: "PRINTED", createdAt: at(m, TUE, "11:30"),
+      items: [line("orange-chicken", 3, 1000)], totals: priceTotals(3000, RATE, null) },
+    // phone with 九折: $35 dish + $5 自訂 = $40.00, 400 off
+    { channel: "phone", status: "PRINTED", createdAt: at(m, TUE, "12:00"),
+      items: [line("honey-walnut-shrimp", 1, 3500), custom], totals: priceTotals(4000, RATE, "10off") },
+    // walk-in with 九折: $19.95, 199.5 -> 200 off
+    { channel: "walk_in", status: "COMPLETED", createdAt: at(m, TUE, "12:20"),
+      items: [line("fried-rice", 1, 1995)], totals: priceTotals(1995, RATE, "10off") },
+    // walk-in with 九折, cancelled: not counted, but NOT INCLUDED shows it
+    { channel: "walk_in", status: "CANCELLED", createdAt: at(m, TUE, "13:00"),
+      items: [line("egg-roll", 4, 250)], totals: priceTotals(1000, RATE, "10off") },
+    // phone, still QUEUED, no discount
+    { channel: "phone", status: "QUEUED", createdAt: at(m, TUE, "20:00"),
+      items: [line("egg-roll", 2, 250)], totals: priceTotals(500, RATE, null) },
+  ];
+  for (const row of day) await insertRow(m, TENANT, TUE, row);
+  const scope = { tenantId: TENANT, businessDate: TUE, timezone: TIMEZONE };
+  const family = m.model.familyDinnerItemIds();
+  const reports = {} as Record<"all" | "online" | "store", DailyReport>;
+  for (const which of ["all", "online", "store"] as const) {
+    const sql = await m.daily.readDailyReport(which === "all" ? scope : { ...scope, channels: which });
+    const model = m.model.summarizeDay(day, { ...scope, familyItemIds: family, ...(which === "all" ? {} : { scope: which }) });
+    const same = isDeepStrictEqual(sql, model);
+    check(`scope ${which}: SQL = model`, same, same ? "" : firstDifference(sql, model));
+    eq(`scope ${which}: invariants hold (incl. Subtotal + Charges - Discounts + Tax = TOTAL)`, m.model.reportProblems(sql), []);
+    for (const col of m.model.REPORT_COLUMNS) {
+      const x = sql.columns[col];
+      check(
+        `scope ${which}, ${col}: Subtotal + Charges - Discounts + Tax = TOTAL`,
+        x.subtotalCents + x.chargesCents - x.discountCents + x.taxCents === x.totalCents,
+        JSON.stringify(x),
+      );
+    }
+    reports[which] = sql;
+  }
+  const all = reports.all.columns.all;
+  eq("Discounts = 400 + 200 (the cancelled one is not included)", all.discountCents, 600);
+  eq("九折 ×2: two counted orders carried it", all.discountCount, 2);
+  eq("Subtotal stays the pre-discount figure, charges lifted out", all.subtotalCents, 3000 + 3500 + 1995);
+  eq("Charges: the 自訂 line", all.chargesCents, 500);
+  eq("Store carries all of it; Online none", [reports.all.columns.store.discountCents, reports.all.columns.online.discountCents], [600, 0]);
+  eq("NOT INCLUDED Cancelled keeps its discount", [reports.all.cancelled.discountCents, reports.all.cancelled.discountCount], [100, 1]);
+  eq("scope Online: no discount", reports.online.columns.all.discountCents, 0);
+  eq("scope Store: the same 600", reports.store.columns.all.discountCents, 600);
+
+  const paper = async (r: DailyReport) =>
+    (await m.render.composeReportSvg(r, { printedAt: at(m, TUE, "21:30"), station: "store", sequence: 1, timezone: TIMEZONE })).lines.map((l) => l.text);
+  const allText = await paper(reports.all);
+  const sub = allText.indexOf("小計 Subtotal");
+  const chg = allText.indexOf("加價 Charges");
+  const dsc = allText.indexOf("折扣 Discounts");
+  const tax = allText.indexOf("稅 Tax");
+  check("TOTALS prints 折扣 Discounts between Charges and Tax", sub >= 0 && chg > sub && dsc > chg && tax > dsc, allText.join(" | "));
+  check("the 折扣 row prints -6.00 (the report sets money without $)", allText.includes("-6.00"));
+  check("the ORDERS footnote prints 九折 ×2", allText.includes("九折 ×2"), allText.join(" | "));
+  const onlineText = await paper(reports.online);
+  check("scope Online prints no 折扣 row and no 九折 line", !onlineText.includes("折扣 Discounts") && !onlineText.some((t) => t.startsWith("九折")));
+  const storeText = await paper(reports.store);
+  check("scope Store prints the 折扣 row", storeText.includes("折扣 Discounts") && storeText.includes("九折 ×2"));
+}
+
 async function main(): Promise<void> {
   const dataDir = await mkdtemp(join(tmpdir(), "nmc-daily-report-test-"));
   const { default: EmbeddedPostgres } = await import("embedded-postgres");
@@ -647,6 +737,7 @@ async function main(): Promise<void> {
     await s1_handWorkedDay(m);
     await s2_fixtureDays(m);
     await s3b_topByDish(m);
+    await s3c_discounts(m);
     s4_sheetDay(m);
     await s5_routes(m);
   } finally {

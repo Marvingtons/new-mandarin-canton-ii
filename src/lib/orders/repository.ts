@@ -3,6 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { PoolClient, QueryResultRow } from "pg";
 import { ordersPool, withTransaction } from "@/lib/db/postgres";
+import { discountChange } from "@/lib/orders/discount";
 import { checkOrderRead, checkVersionRead, noteOrderWrite } from "@/lib/db/staleReadTripwire";
 import {
   formatOrderNumber,
@@ -2838,7 +2839,8 @@ export async function saveOrderEdit(
     if (input.items.length === 0) return { kind: "empty" };
 
     const diff = diffOrderLines(order.items, input.items);
-    if (isEmptyDiff(diff)) return { kind: "no_changes" };
+    // 九折 on or off is a change on its own, like a line (no dish moved).
+    if (isEmptyDiff(diff) && !discountChange(order.totals, input.totals)) return { kind: "no_changes" };
 
     const next = order.revision + 1;
     let replaced = false;
@@ -2902,20 +2904,24 @@ export async function saveOrderEdit(
     if (changeAction.type === "new" || changeAction.type === "widen") {
       const fromItems = await itemsAtRevision(client, tenantId, input.orderId, changeAction.from, order);
       const ticketDiff = diffOrderLines(fromItems, input.items);
-      if (isEmptyDiff(ticketDiff)) {
+      const fromTotals =
+        changeAction.from === order.revision
+          ? order.totals
+          : ((
+              await client.query(
+                `select totals from order_revisions where tenant_id = $1 and order_id = $2 and revision = $3`,
+                [tenantId, input.orderId, changeAction.from],
+              )
+            ).rows[0].totals as OrderTotals);
+      // 九折 on or off since the paper the register has: money only, so it
+      // prints on the register copy (render.ts skips the kitchen copy of a
+      // ticket that carries nothing else).
+      const discountMove = discountChange(fromTotals, input.totals);
+      if (isEmptyDiff(ticketDiff) && !discountMove) {
         // Edited back to exactly what the kitchen has: nothing to print.
         if (changeAction.type === "widen") changeAction = { type: "drop", id: changeAction.id };
         else changeAction = { type: "none" };
       } else {
-        const fromTotals =
-          changeAction.from === order.revision
-            ? order.totals
-            : ((
-                await client.query(
-                  `select totals from order_revisions where tenant_id = $1 and order_id = $2 and revision = $3`,
-                  [tenantId, input.orderId, changeAction.from],
-                )
-              ).rows[0].totals as OrderTotals);
         const payload: OrderChangeTicket = {
           revision: next,
           fromRevision: changeAction.from,
@@ -2923,6 +2929,7 @@ export async function saveOrderEdit(
           diff: ticketDiff,
           oldTotalCents: fromTotals.totalCents,
           newTotalCents: input.totals.totalCents,
+          ...(discountMove ? { discount: discountMove } : {}),
         };
         if (changeAction.type === "widen") {
           ticketId = changeAction.id;

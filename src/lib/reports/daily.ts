@@ -59,6 +59,8 @@ with o as (
          end as kind,
          coalesce(round((totals->>'subtotalCents')::numeric), 0)::bigint as sub,
          coalesce(round((totals->>'taxCents')::numeric), 0)::bigint      as tax,
+         -- 九折: absent on every order without one (lib/orders/discount.ts).
+         greatest(0, coalesce(round((totals->>'discountCents')::numeric), 0))::bigint as disc,
          coalesce(round((totals->>'tipCents')::numeric), 0)::bigint      as tip,
          coalesce(round((totals->>'totalCents')::numeric), 0)::bigint    as total
     from orders
@@ -100,6 +102,8 @@ buckets as (
          count(*) filter (where not is_addon)::int as count,
          sum(sub - charges)::bigint as subtotal,
          sum(charges)::bigint       as charges,
+         sum(disc)::bigint          as discount,
+         count(*) filter (where disc > 0 and not is_addon)::int as discount_count,
          sum(tax)::bigint           as tax,
          sum(tip)::bigint           as tip,
          sum(total)::bigint         as total
@@ -132,7 +136,8 @@ select
   (select max(created_at) from o) as last_at,
   (select coalesce(jsonb_agg(jsonb_build_object(
             'kind', kind, 'channel', channel, 'count', count,
-            'subtotal', subtotal, 'charges', charges, 'tax', tax, 'tip', tip, 'total', total)), '[]'::jsonb)
+            'subtotal', subtotal, 'charges', charges, 'discount', discount, 'discountCount', discount_count,
+            'tax', tax, 'tip', tip, 'total', total)), '[]'::jsonb)
      from buckets) as buckets,
   (select jsonb_build_object(
             'half',   coalesce(sum(qty) filter (where size_id = 'half-tray'), 0),
@@ -155,6 +160,8 @@ interface BucketJson {
   count: number;
   subtotal: number;
   charges: number;
+  discount: number;
+  discountCount: number;
   tax: number;
   tip: number;
   total: number;
@@ -165,6 +172,8 @@ function toBucket(b: BucketJson): Bucket {
     count: Number(b.count),
     subtotalCents: Number(b.subtotal),
     chargesCents: Number(b.charges),
+    discountCents: Number(b.discount ?? 0),
+    discountCount: Number(b.discountCount ?? 0),
     taxCents: Number(b.tax),
     tipCents: Number(b.tip),
     totalCents: Number(b.total),
@@ -175,6 +184,8 @@ function addInto(into: Bucket, from: Bucket): void {
   into.count += from.count;
   into.subtotalCents += from.subtotalCents;
   into.chargesCents += from.chargesCents;
+  into.discountCents += from.discountCents;
+  into.discountCount += from.discountCount;
   into.taxCents += from.taxCents;
   into.tipCents += from.tipCents;
   into.totalCents += from.totalCents;

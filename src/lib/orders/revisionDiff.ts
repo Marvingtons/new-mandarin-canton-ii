@@ -32,6 +32,7 @@
  * unit price instead of a size.
  */
 
+import type { DiscountChange } from "@/lib/orders/discount";
 import type { OrderLine } from "@/lib/orders/types";
 
 /** Which attributes of a paired line moved. */
@@ -68,6 +69,17 @@ export interface OrderChangeTicket {
   diff: OrderLinesDiff;
   oldTotalCents: number;
   newTotalCents: number;
+  /**
+   * 九折 turned on or off by this edit (lib/orders/discount.ts). Money only:
+   * the register copy prints it; a change ticket that carries nothing else
+   * prints no kitchen copy at all.
+   */
+  discount?: DiscountChange;
+}
+
+/** A change ticket with no dish in it, only 九折 on or off: register copy only. */
+export function isDiscountOnlyChange(change: OrderChangeTicket | null | undefined): boolean {
+  return !!change && !!change.discount && isEmptyDiff(change.diff);
 }
 
 function noteOf(line: OrderLine): string {

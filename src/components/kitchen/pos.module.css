@@ -1161,3 +1161,14 @@ span.who {
   text-overflow: ellipsis;
   max-width: 100%;
 }
+
+/* 九折 10% off: a toggle beside 加飯, the same size. On reads as the brand
+   fill, like the lunch override, so a discounted ticket is obvious. */
+.discountBtn[aria-pressed="true"] {
+  background: var(--color-staff-brand);
+  color: var(--color-staff-on-brand);
+  box-shadow: none;
+}
+.discountBtn[aria-pressed="true"] .en {
+  color: inherit;
+}

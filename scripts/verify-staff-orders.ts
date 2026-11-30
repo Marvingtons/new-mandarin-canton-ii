@@ -59,6 +59,7 @@ interface Mods {
   compose: typeof import("../src/lib/orders/compose");
   types: typeof import("../src/lib/menu/types");
   render: typeof import("../src/lib/ticket/render");
+  money: typeof import("../src/lib/money");
   otp: typeof import("../src/lib/otp/session");
   session: typeof import("../src/lib/auth/kitchenSession");
   rate: typeof import("../src/lib/http/rateLimit");
@@ -119,7 +120,15 @@ function staffBody(lines: CartLine[], extra: Record<string, unknown> = {}) {
 }
 
 let ipSeq = 0;
-async function webPost(m: Mods, lines: CartLine[], phone: string, time = "asap", name = "Web Test", bypass = true) {
+async function webPost(
+  m: Mods,
+  lines: CartLine[],
+  phone: string,
+  time = "asap",
+  name = "Web Test",
+  bypass = true,
+  extra: Record<string, unknown> = {},
+) {
   const e164 = `+1${phone.replace(/\D/g, "")}`;
   const res = await m.webOrders.POST(
     // localhost: POST /api/orders refuses any other host (lib/http/deployHost).
@@ -135,6 +144,7 @@ async function webPost(m: Mods, lines: CartLine[], phone: string, time = "asap",
         lines,
         pickup: { name, phone, time },
         idempotencyKey: nextKey(),
+        ...extra,
       }),
     }),
   );
@@ -345,6 +355,52 @@ async function s1_pricing(m: Mods): Promise<void> {
   );
   const webCustom = await webPost(m, [customLine as unknown as CartLine], "6195550199");
   check("the web checkout refuses a custom line", webCustom.status === 400, `status=${webCustom.status}`);
+
+  /* 九折 10% off: the POS sends the flag, the server prices it; the web
+     cannot carry one at all. */
+  const halfUp = (cents: number, bps: number) => Number((BigInt(cents) * BigInt(bps) * BigInt(2) + BigInt(10000)) / BigInt(20000));
+  const discounted = await staffPost(m, staffBody([withCharge, customLine] as unknown as CartLine[], { discount: "10off" }));
+  check("a POS order with 九折 is accepted", discounted.status === 200 && discounted.body.ok === true, JSON.stringify(discounted.body).slice(0, 200));
+  const dOrder = await m.repo.getOrderById(TENANT, Number((discounted.body.order as { id: number }).id));
+  const dSub = (dOrder?.items ?? []).reduce((n, l) => n + l.lineCents, 0);
+  const dOff = halfUp(dSub, 1000);
+  check(
+    "九折 is stored on totals: 10% of the subtotal incl. charges, tax on the rest",
+    dOrder?.totals.subtotalCents === dSub &&
+      dOrder?.totals.discountCents === dOff &&
+      dOrder?.totals.discountLabel === "九折" &&
+      dOrder?.totals.taxCents === halfUp(dSub - dOff, 875) &&
+      dOrder?.totals.totalCents === dSub - dOff + halfUp(dSub - dOff, 875),
+    JSON.stringify(dOrder?.totals),
+  );
+  const dKitchen = await m.render.composeTicketSvg(dOrder!, { ...copies, copyIndex: 0 });
+  const dRegister = await m.render.composeTicketSvg(dOrder!, { ...copies, copyIndex: 1 });
+  const dRegText = dRegister.lines.map((l) => l.text);
+  const subAt = dRegText.findIndex((x) => x.includes("SUBTOTAL"));
+  const offAt = dRegText.findIndex((x) => x.startsWith("九折 10% off"));
+  const taxAt = dRegText.findIndex((x) => x.includes("TAX"));
+  const offText = m.money.formatCents(-dOff);
+  check(
+    "the register copy prints 九折 10% off between SUBTOTAL and TAX, with the amount",
+    subAt >= 0 && offAt > subAt && taxAt > offAt && dRegText.includes(offText),
+    dRegText.slice(Math.max(0, subAt), taxAt + 2).join(" | "),
+  );
+  check("the register copy's money record carries the discount", dRegister.money[0].totals?.discount === dOff);
+  check(
+    "the kitchen copy carries no 九折 and no money",
+    !dKitchen.lines.some((l) => l.text.includes("九折")) && dKitchen.money[0].totals === null,
+  );
+  const plainOrder = await staffPost(m, staffBody([withCharge] as unknown as CartLine[]));
+  const pOrder = await m.repo.getOrderById(TENANT, Number((plainOrder.body.order as { id: number }).id));
+  check("an order without the flag stores no discount", pOrder?.totals.discountCents === undefined, JSON.stringify(pOrder?.totals));
+  const pReg = await m.render.composeTicketSvg(pOrder!, { ...copies, copyIndex: 1 });
+  check("and its register copy prints no 九折 line", !pReg.lines.some((l) => l.text.includes("九折")));
+  const badPreset = await staffPost(m, staffBody(cart, { discount: "20off" }));
+  check("an unknown preset is a hard 400", badPreset.status === 400, `status=${badPreset.status}`);
+  const badAmount = await staffPost(m, staffBody(cart, { discountCents: 500 }));
+  check("a discount amount is a hard 400", badAmount.status === 400, `status=${badAmount.status}`);
+  const webDiscount = await webPost(m, cart, "6195550198", "asap", "Web Test", true, { discount: "10off" });
+  check("POST /api/orders refuses a discount field", webDiscount.status === 400, `status=${webDiscount.status}`);
 }
 
 async function s2_phoneOrderPrints(m: Mods): Promise<void> {
@@ -1076,6 +1132,7 @@ async function main(): Promise<void> {
     compose: await import("../src/lib/orders/compose"),
     types: await import("../src/lib/menu/types"),
     render: await import("../src/lib/ticket/render"),
+    money: await import("../src/lib/money"),
     otp: await import("../src/lib/otp/session"),
     session: await import("../src/lib/auth/kitchenSession"),
     rate: await import("../src/lib/http/rateLimit"),

@@ -22,7 +22,7 @@
  * Pure: menu, tax rate and the original lines in, priced lines out.
  */
 
-import { taxCents } from "@/lib/money";
+import { priceTotals, type DiscountId } from "@/lib/orders/discount";
 import type { Menu } from "@/lib/menu/types";
 import { composeOrder, type ComposeRejection } from "@/lib/orders/compose";
 import type { StaffLine } from "@/lib/orders/requestSchema";
@@ -74,7 +74,7 @@ export function priceEdit(
   menu: Menu,
   original: readonly OrderLine[],
   request: readonly StaffLine[],
-  options: { taxRateBps: number; lunchAllowed: boolean },
+  options: { taxRateBps: number; lunchAllowed: boolean; discount?: DiscountId | null },
 ): EditPricingResult {
   const out: (OrderLine | null)[] = new Array(request.length).fill(null);
   const toCompose: { at: number; line: StaffLine }[] = [];
@@ -117,10 +117,11 @@ export function priceEdit(
 
   const lines = out as OrderLine[];
   const subtotalCents = lines.reduce((n, l) => n + l.lineCents, 0);
-  const tax = taxCents(subtotalCents, options.taxRateBps);
+  // 九折 is re-applied to the WHOLE edited subtotal (lib/orders/discount.ts):
+  // the kept lines keep their prices, the discount follows the new sum.
   return {
     ok: true,
     lines,
-    totals: { subtotalCents, taxCents: tax, tipCents: 0, totalCents: subtotalCents + tax },
+    totals: priceTotals(subtotalCents, options.taxRateBps, options.discount),
   };
 }

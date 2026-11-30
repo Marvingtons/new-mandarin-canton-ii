@@ -1,5 +1,5 @@
 import { indexItems, isAvailable, isTraySize, itemSizes, type Menu } from "@/lib/menu/types";
-import { taxCents } from "@/lib/money";
+import { priceTotals, type DiscountId } from "@/lib/orders/discount";
 import { isLunchService, lunchClosedMessage } from "@/lib/order/gates";
 import type { PickupOptions } from "@/lib/order/pickup";
 import { resolveOrderLine } from "@/lib/orders/lines";
@@ -47,6 +47,11 @@ export interface ComposeOptions {
    * true; the web leaves it unset, so a hand-built web cart cannot.
    */
   allowStaffOnly?: boolean;
+  /**
+   * 九折: a whole-order discount preset (lib/orders/discount.ts). Staff only:
+   * only the POS schemas carry the flag, and a web caller is refused here too.
+   */
+  discount?: DiscountId | null;
 }
 
 /**
@@ -221,20 +226,13 @@ export function composeOrder(
     );
   });
 
-  const tax = taxCents(subtotalCents, options.taxRateBps);
-  const totalCents = subtotalCents + tax;
-  if (totalCents <= 0) return { ok: false, error: "Your cart is empty. · 購物車是空的。" };
+  if (options.discount && !options.allowStaffOnly) {
+    return { ok: false, error: "A discount is staff only." };
+  }
+  // An empty cart is judged on the undiscounted figure: 九折 never makes a
+  // real order look empty.
+  if (subtotalCents <= 0) return { ok: false, error: "Your cart is empty. · 購物車是空的。" };
+  const totals = priceTotals(subtotalCents, options.taxRateBps, options.discount);
 
-  return {
-    ok: true,
-    lines,
-    totals: {
-      subtotalCents,
-      taxCents: tax,
-      // Payment happens at the counter, so tipping is the register's job.
-      tipCents: 0,
-      totalCents,
-    },
-    hasLongPrep,
-  };
+  return { ok: true, lines, totals, hasLongPrep };
 }
