@@ -3,6 +3,8 @@ import { publicTenant } from "@/config/tenant.server";
 import { businessDateFor } from "@/lib/orders/businessDate";
 import { KitchenFrame, kitchenGuard, kitchenMetadata } from "@/components/kitchen/KitchenGuard";
 import OrderHistory from "@/components/kitchen/OrderHistory";
+import { ManagerGate } from "@/components/kitchen/ManagerLock";
+import DailyReportButton from "@/components/kitchen/DailyReportButton";
 import { isOrderStatus, type OrderStatus } from "@/lib/orders/types";
 
 /**
@@ -15,6 +17,10 @@ import { isOrderStatus, type OrderStatus } from "@/lib/orders/types";
  * `?status=COMPLETED` (or CANCELLED, or a comma list) opens it filtered: the
  * board's Done and Cancelled links land here, because the board's own feed is
  * open orders only.
+ *
+ * MANAGER ONLY: the board session gets the page, but its body is the PIN
+ * keypad until this tablet is unlocked (components/kitchen/ManagerLock.tsx;
+ * the APIs enforce it, lib/auth/managerUnlock.ts).
  */
 export const dynamic = "force-dynamic";
 
@@ -45,11 +51,13 @@ export default async function KitchenHistoryPage({
   const tenant = publicTenant();
   return (
     <KitchenFrame lang={guard.lang} basePath={guard.basePath} active="history">
-      <OrderHistory
-        timezone={tenant.timezone}
-        today={businessDateFor(tenant.timezone)}
-        initialStatuses={statuses}
-      />
+      <ManagerGate locked={<DailyReportButton />}>
+        <OrderHistory
+          timezone={tenant.timezone}
+          today={businessDateFor(tenant.timezone)}
+          initialStatuses={statuses}
+        />
+      </ManagerGate>
     </KitchenFrame>
   );
 }

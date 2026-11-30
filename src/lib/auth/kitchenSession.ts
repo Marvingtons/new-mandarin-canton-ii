@@ -117,9 +117,19 @@ export function hasKitchenSessionFromRequest(request: Request): boolean {
  * nothing that could be replayed. Null when there is no valid session.
  */
 export function kitchenSessionKey(request: Request): string | null {
-  const token = sessionTokenFromRequest(request);
+  return kitchenSessionKeyFromToken(sessionTokenFromRequest(request));
+}
+
+/** The same key from a cookie value (a server component reads it off cookies()). */
+export function kitchenSessionKeyFromToken(token: string | undefined): string | null {
   if (!verifyToken(token)) return null;
   return createHash("sha256").update(String(token)).digest("hex").slice(0, 32);
+}
+
+/** The board session's cookie value from the incoming request cookies, for a server component. */
+export async function kitchenSessionKeyFromCookies(): Promise<string | null> {
+  const store = await cookies();
+  return kitchenSessionKeyFromToken(store.get(COOKIE_NAME)?.value);
 }
 
 export async function setKitchenCookie(token: string): Promise<void> {

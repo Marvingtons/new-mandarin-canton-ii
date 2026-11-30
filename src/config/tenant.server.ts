@@ -310,21 +310,27 @@ export function ownerAlertPhone(): string | null {
 }
 
 /**
- * The manager PIN that Cancel on the board asks for (4 to 8 digits).
+ * The MANAGER PIN (4 to 8 digits): Cancel on the board asks for it every
+ * time, and it unlocks the History tab for 10 minutes (lib/auth/managerPin.ts).
+ *
+ * Read from MANAGER_PIN. CANCEL_PIN, its name from when cancel was the only
+ * user, is still accepted so a deploy that has only the old secret keeps
+ * working; MANAGER_PIN wins when both are set.
  *
  * Separate from ADMIN_DASH_PASSWORD on purpose: every staff member has the
  * board password to take, print and edit orders; only a manager can cancel
- * one. Checked server-side on the cancel action; never sent to a browser.
+ * one or read history. Checked server-side; never sent to a browser.
  *
- * Null when unset or malformed, and cancel then refuses with "no PIN set"
- * rather than falling back to no PIN: a misconfigured deploy must not quietly
- * let anyone cancel.
+ * Null when unset or malformed, and cancel and History then refuse with "no
+ * PIN set" rather than falling back to no PIN: a misconfigured deploy must
+ * not quietly let anyone in.
  */
-export function cancelPin(): string | null {
-  const pin = env("CANCEL_PIN");
+export function managerPin(): string | null {
+  const name = env("MANAGER_PIN") !== null ? "MANAGER_PIN" : "CANCEL_PIN";
+  const pin = env(name);
   if (pin === null) return null;
   if (!/^\d{4,8}$/.test(pin)) {
-    console.warn("[tenant] CANCEL_PIN must be 4 to 8 digits; cancel is refused until it is fixed.");
+    console.warn(`[tenant] ${name} must be 4 to 8 digits; cancel and History are refused until it is fixed.`);
     return null;
   }
   return pin;

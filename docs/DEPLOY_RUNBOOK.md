@@ -57,7 +57,7 @@ Enumerated from source (`src/config/tenant.server.ts` plus every direct
 | `DATABASE_URL` | Supabase Postgres, **pooled, port 6543** | step 1.3 |
 | `OTP_SIGNING_SECRET` | HMAC key for the phone-verification cookie. Its own secret — never reuse the kitchen password | `openssl rand -hex 32` |
 | `ADMIN_DASH_PASSWORD` | Shared password for the `/kitchen` board | pick something staff can type |
-| `CANCEL_PIN` | Manager PIN, 4 to 8 digits, that 取消 Cancel on the board asks for. Staff take, print and edit orders without it. Unset or not 4-8 digits = **no one can cancel** (the dialog says so); it never falls back to no PIN | the owner picks it; never the board password |
+| `MANAGER_PIN` | Manager PIN, 4 to 8 digits. 取消 Cancel asks for it every time; 歷史 History unlocks with it for 10 minutes of inactivity. `CANCEL_PIN`, its old name, still works; `MANAGER_PIN` wins when both are set. Unset or not 4-8 digits = **no one can cancel or open History**; it never falls back to no PIN | the owner picks it; never the board password |
 | `CLOUDPRNT_SECRET` | The print endpoint's only credential; travels in the URL | `openssl rand -hex 32` |
 | `TWILIO_ACCOUNT_SID` | Twilio account | step 3 |
 | `TWILIO_AUTH_TOKEN` | Twilio account | step 3 |
@@ -327,6 +327,10 @@ rather than a seek to the end of it.
    needs no PIN. History marks each PIN cancel 主管取消 Manager cancel, and the
    CSV has a `cancelled_by` column. Rollback: deploy the previous code, then
    `down_019_to_018.sql`.
+   **歷史 History uses the same PIN** (`MANAGER_PIN`, or `CANCEL_PIN`), and the
+   same `cancel_pin_failures` counter, so migration 019 must be applied. The
+   unlock is an httpOnly cookie signed with `OTP_SIGNING_SECRET`; without that
+   secret History stays locked. 日結, the board, the POS and 重印 do not ask.
 9. **印表機 Printer pool.** No migration. Deploy with `PRINTER_POOL` unset
    (off: nothing changes). Bench test with both printers side by side: set
    `PRINTER_POOL=on`, send a few web and phone orders, and check that both

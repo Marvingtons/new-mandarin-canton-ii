@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, test, type Page } from "@playwright/test";
+import { unlockHistory } from "./manager";
 import { E2E_DB_PORT, E2E_KITCHEN_PASSWORD } from "./env";
 import { enableTestMode } from "./testMode";
 import { chooseRequired, tapDish } from "./posSheet";
@@ -74,6 +75,7 @@ test("a phone order with an empty customer prints, and shows 無電話 on the bo
   await expect(card).not.toContainText("undefined");
 
   // History: found by its order number, and the phone slot says 無電話.
+  await unlockHistory(page);
   await page.goto("/kitchen/history");
   await page.getByRole("searchbox").or(page.getByLabel(/搜尋/)).first().fill(body.order.orderNumber);
   const row = page.locator("li > button[aria-expanded]", { hasText: body.order.orderNumber }).first();
