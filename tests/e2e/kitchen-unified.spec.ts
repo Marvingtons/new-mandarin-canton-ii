@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { unlockHistory } from "./manager";
 import { Client } from "pg";
 import { E2E_DB_PORT, E2E_KITCHEN_PASSWORD } from "./env";
 
@@ -159,6 +160,9 @@ test("one board, both stations, with an obvious station filter", async () => {
   // Finished orders are not in the board's feed: Done opens History, filtered
   // to today's completed orders, which pages through them on its own.
   await expect(page.locator("article").filter({ hasText: "Online Done" })).toHaveCount(0);
+  // History is manager-only: unlock, then load the board so the link finds it open.
+  await unlockHistory(page);
+  await page.reload();
   await page.getByRole("navigation", { name: "已完成及已取消的訂單" }).getByRole("link", { name: /已完成/ }).click();
   await expect(page).toHaveURL(/\/kitchen\/history\?status=COMPLETED$/);
   await expect(page.getByText("Online Done").first()).toBeVisible();
@@ -180,6 +184,7 @@ test("a historical dine-in order still renders, as a plain store order", async (
   await expect(legacy).not.toContainText("堂食");
 
   // History lists it too, with no dine-in filter or badge anywhere.
+  await unlockHistory(page);
   await page.goto("/kitchen/history");
   await expect(page.getByText("Table 7").first()).toBeVisible();
   await expect(page.locator("[data-kitchen-surface]")).not.toContainText("堂食");

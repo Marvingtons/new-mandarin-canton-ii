@@ -20,7 +20,7 @@ import {
 import { STATIONS, type Station } from "@/config/stations";
 import { useKT } from "@/components/kitchen/KitchenI18n";
 import Icon from "@/components/kitchen/Icon";
-import DailyReportSheet from "@/components/kitchen/DailyReportSheet";
+import DailyReportButton from "@/components/kitchen/DailyReportButton";
 import OrderList from "@/components/kitchen/OrderList";
 import Button from "@/components/kitchen/ui/Button";
 import { buttonClass } from "@/components/kitchen/ui/buttonClass";
@@ -30,6 +30,7 @@ import EmptyState from "@/components/kitchen/ui/EmptyState";
 import Segmented from "@/components/kitchen/ui/Segmented";
 import { Skeleton } from "@/components/kitchen/ui/Skeleton";
 import ui from "@/components/kitchen/ui/ui.module.css";
+import { useManagerLock } from "@/components/kitchen/ManagerLock";
 
 /**
  * Every previous order: a date range, filters, a search, totals, and a CSV.
@@ -61,6 +62,7 @@ export default function OrderHistory({
   initialStatuses?: OrderStatus[];
 }) {
   const t = useKT();
+  const { lock, touch } = useManagerLock();
   const [preset, setPreset] = useState<RangePreset>("today");
   const [range, setRange] = useState(() => presetRange("today", today));
   const [statuses, setStatuses] = useState<OrderStatus[]>(initialStatuses);
@@ -73,7 +75,6 @@ export default function OrderHistory({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
-  const [reportOpen, setReportOpen] = useState(false);
 
   // The search box is debounced into `q`, so typing a phone number is one
   // request, not ten.
@@ -101,9 +102,14 @@ export default function OrderHistory({
     try {
       const res = await fetch(`/api/kitchen/history?${params}`, { cache: "no-store" });
       if (res.status === 401) {
-        window.location.reload();
+        // 歷史 re-locked (10 minutes idle, or the PIN changed): back to the
+        // keypad. Any other 401 is the board session itself: sign in again.
+        const denied = (await res.json().catch(() => null)) as { code?: string } | null;
+        if (denied?.code === "manager_locked") lock();
+        else window.location.reload();
         return;
       }
+      touch();
       const body = (await res.json()) as { ok: boolean } & HistoryPage;
       if (!body.ok) {
         setError(t("history.loadFailed"));
@@ -116,7 +122,7 @@ export default function OrderHistory({
     } finally {
       setLoading(false);
     }
-  }, [params, t]);
+  }, [params, t, lock, touch]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -148,12 +154,9 @@ export default function OrderHistory({
             <Icon name="download" size={20} />
             {t("history.export")}
           </a>
-          <Button variant="secondary" icon="receipt" onClick={() => setReportOpen(true)} data-testid="day-report-open">
-            {t("report.button")}
-          </Button>
+          <DailyReportButton />
         </div>
       </div>
-      {reportOpen && <DailyReportSheet onClose={() => setReportOpen(false)} />}
 
       {/* ------------------------------------------------ range + filters -- */}
       <div className="mt-4 flex flex-col gap-3">

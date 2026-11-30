@@ -1,4 +1,5 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import { unlockHistory } from "./manager";
 import { E2E_KITCHEN_PASSWORD } from "./env";
 import { enableTestMode } from "./testMode";
 
@@ -129,6 +130,8 @@ async function printQueue(page: Page): Promise<number> {
 }
 
 async function revisions(page: Page, id: number) {
+  // The full revisions view is History: manager-only.
+  await unlockHistory(page);
   return page.evaluate(async (id) => (await fetch(`/api/kitchen/orders/${id}/revisions`, { cache: "no-store" })).json(), id) as Promise<{
     revision: number;
     edits: { revision: number }[];
@@ -214,6 +217,7 @@ test("Edit on the card, add a dish: one change ticket with one + block", async (
   expect((await revisions(page, order.id)).changeTickets[0].printedAt).not.toBeNull();
 
   // History: the row says 已改 ×1, and opening it shows the revision's diff.
+  await unlockHistory(page);
   await page.goto("/kitchen/history");
   const row = page.locator("li > button[aria-expanded]", { hasText: order.orderNumber }).first();
   await expect(row.locator('[data-history-edited="1"]')).toBeVisible();

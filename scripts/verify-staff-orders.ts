@@ -71,6 +71,8 @@ interface Mods {
   customers: { GET: Handler };
   history: { GET: Handler };
   historyCsv: { GET: Handler };
+  manager: { GET: Handler; POST: Handler; DELETE: Handler };
+  revisions: { GET: (r: Request, ctx: { params: Promise<{ id: string }> }) => Promise<Response> };
   print: {
     POST: (r: Request, ctx: { params: Promise<{ secret: string }> }) => Promise<Response>;
     GET: (r: Request, ctx: { params: Promise<{ secret: string }> }) => Promise<Response>;
@@ -79,14 +81,26 @@ interface Mods {
 }
 
 let kitchenCookie = "";
+/** 歷史: the History unlock, `nmc_manager=…`, sent alongside the board cookie when set. */
+let managerCookie = "";
 
 function kitchenRequest(path: string, init: RequestInit = {}, opts: { bypass?: boolean } = {}): Request {
   const headers = new Headers(init.headers);
-  headers.set("cookie", kitchenCookie);
+  headers.set("cookie", [kitchenCookie, managerCookie].filter(Boolean).join("; "));
   if (init.body) headers.set("content-type", "application/json");
   if (opts.bypass !== false) headers.set("x-gate-bypass", BYPASS);
   // localhost: the kitchen write routes refuse any other host (lib/http/deployHost).
   return new Request(`http://localhost${path}`, { ...init, headers });
+}
+
+/** Unlock History for this board session, as the keypad does; keeps the cookie. */
+async function unlockManager(m: Mods, pin = CANCEL_PIN): Promise<Response> {
+  const res = await m.manager.POST(
+    kitchenRequest("/api/kitchen/manager", { method: "POST", body: JSON.stringify({ pin }) }),
+  );
+  const set = res.headers.get("set-cookie");
+  if (res.ok && set) managerCookie = set.split(";")[0];
+  return res;
 }
 
 let keySeq = 0;
@@ -596,6 +610,7 @@ async function s4_history(m: Mods): Promise<void> {
     return { status: res.status, type: res.headers.get("content-type"), header: lines[0], rows: lines.slice(1) };
   };
 
+  await unlockManager(m);
   const range = "from=2026-09-01&to=2026-09-02";
   const p1 = await history(range);
   const p2 = await history(`${range}&page=2`);
@@ -918,6 +933,7 @@ async function s11_cancelPin(m: Mods): Promise<void> {
   const cancelled = await m.repo.getOrderById(TENANT, id);
   check("the right PIN cancels", right.status === 200 && cancelled?.status === "CANCELLED", `status=${right.status}`);
   check("the cancel is recorded as manager-pin", cancelled?.cancelledBy === "manager-pin", String(cancelled?.cancelledBy));
+  await unlockManager(m);
   const history = await m.history.GET(kitchenRequest(`/api/kitchen/history?from=${cancelled!.businessDate}&to=${cancelled!.businessDate}`));
   const listed = ((await history.json()) as { orders: { id: number; cancelledBy?: string | null }[] }).orders.find((o) => o.id === id);
   check("History shows who cancelled it", listed?.cancelledBy === "manager-pin", JSON.stringify(listed?.cancelledBy));
@@ -963,6 +979,107 @@ async function s11_cancelPin(m: Mods): Promise<void> {
   const misconfigured = await act(again, "cancel", { pin: "12ab" });
   check("a malformed CANCEL_PIN refuses every cancel (503), never falls open", misconfigured.status === 503 && misconfigured.body.code === "pin_unconfigured", `status=${misconfigured.status}`);
   process.env.CANCEL_PIN = prev;
+}
+
+async function s12_historyManagerPin(m: Mods): Promise<void> {
+  console.log("\n12. 歷史 History is manager-only: the unlock cookie, its 401s, and the counter it shares with cancel");
+  await resetTenant(m);
+  const pool = m.pool.ordersPool();
+  await pool.query("delete from cancel_pin_failures");
+  managerCookie = "";
+  const id = Number(((await staffPost(m, staffBody([defaultLine(m, "egg-rolls")]))).body.order as { id: number }).id);
+  const order = (await m.repo.getOrderById(TENANT, id))!;
+  const day = `from=${order.businessDate}&to=${order.businessDate}`;
+  const ctx = { params: Promise.resolve({ id: String(id) }) };
+  const json = async (res: Response) => (await res.json()) as Record<string, unknown>;
+
+  const list = await m.history.GET(kitchenRequest(`/api/kitchen/history?${day}`));
+  const listBody = await json(list);
+  check("History without the unlock is a 401 manager_locked", list.status === 401 && listBody.code === "manager_locked", `status=${list.status}`);
+  check("  and carries no orders", !("orders" in listBody));
+  const csv = await m.historyCsv.GET(kitchenRequest(`/api/kitchen/history/csv?${day}`));
+  check("the CSV without it is a 401", csv.status === 401);
+  const revs = await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions`), ctx);
+  check("an order's revisions without it are a 401", revs.status === 401);
+  const reprint = await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions?view=reprint`), ctx);
+  const reprintBody = await json(reprint);
+  check(
+    "the board's 重印 view still answers, with change tickets only",
+    reprint.status === 200 && Array.isArray(reprintBody.changeTickets) && !("edits" in reprintBody) && !("original" in reprintBody),
+    JSON.stringify(reprintBody).slice(0, 160),
+  );
+  const status = await json(await m.manager.GET(kitchenRequest("/api/kitchen/manager")));
+  check("the tablet reads as locked", status.unlocked === false);
+
+  const saved = kitchenCookie;
+  kitchenCookie = "";
+  const noSession = await unlockManager(m);
+  kitchenCookie = saved;
+  check("no board session: the unlock is a 401", noSession.status === 401);
+
+  const wrong = await unlockManager(m, "0000");
+  check("a wrong PIN is a 403 and sets no cookie", wrong.status === 403 && !wrong.headers.get("set-cookie") && managerCookie === "");
+  const right = await unlockManager(m);
+  const setCookie = right.headers.get("set-cookie") ?? "";
+  check("the right PIN unlocks: 200 and a cookie", right.status === 200 && managerCookie.startsWith("nmc_manager="), `status=${right.status}`);
+  check("  httpOnly, SameSite=Strict, 10 minutes", /HttpOnly/i.test(setCookie) && /SameSite=Strict/i.test(setCookie) && /Max-Age=600/.test(setCookie));
+  check("  and never echoes the PIN", !JSON.stringify(await json(right.clone())).includes(CANCEL_PIN) && !setCookie.includes(CANCEL_PIN));
+
+  const open = await m.history.GET(kitchenRequest(`/api/kitchen/history?${day}`));
+  check("History with it is a 200", open.status === 200);
+  check("  and slides the unlock (a fresh Set-Cookie)", (open.headers.get("set-cookie") ?? "").startsWith("nmc_manager="));
+  check("the CSV with it is a 200", (await m.historyCsv.GET(kitchenRequest(`/api/kitchen/history/csv?${day}`))).status === 200);
+  check("revisions with it are a 200", (await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions`), ctx)).status === 200);
+
+  const good = managerCookie;
+  const [name, value] = [good.slice(0, good.indexOf("=")), good.slice(good.indexOf("=") + 1)];
+  const dot = value.indexOf(".");
+  managerCookie = `${name}=${value.slice(0, dot)}.${"0".repeat(value.length - dot - 1)}`;
+  check("a forged signature is a 401", (await m.history.GET(kitchenRequest(`/api/kitchen/history?${day}`))).status === 401);
+  managerCookie = `${name}=${Number(value.slice(0, dot)) + 60_000}.${value.slice(dot + 1)}`;
+  check("a stretched expiry is a 401", (await m.history.GET(kitchenRequest(`/api/kitchen/history?${day}`))).status === 401);
+  managerCookie = good;
+  await new Promise((r) => setTimeout(r, 5));
+  kitchenCookie = `nmc_kitchen=${m.session.login(PASSWORD)}`;
+  check("another tablet's session cannot use this tablet's unlock", (await m.history.GET(kitchenRequest(`/api/kitchen/history?${day}`))).status === 401);
+  kitchenCookie = saved;
+  check("back on this tablet it still works", (await m.history.GET(kitchenRequest(`/api/kitchen/history?${day}`))).status === 200);
+
+  const relock = await m.manager.DELETE(kitchenRequest("/api/kitchen/manager", { method: "DELETE" }));
+  check("re-lock clears the cookie", /Max-Age=0/.test(relock.headers.get("set-cookie") ?? ""));
+  managerCookie = "";
+
+  /* ONE COUNTER: wrong PINs on cancel and on the History unlock add up. */
+  await pool.query("delete from cancel_pin_failures");
+  const cancel = async (pin: string) =>
+    m.orderAction.POST(kitchenRequest(`/api/kitchen/orders/${id}`, { method: "POST", body: JSON.stringify({ action: "cancel", pin }) }), ctx);
+  const codes: number[] = [];
+  for (let i = 0; i < 3; i++) codes.push((await cancel("1111")).status);
+  for (let i = 0; i < 2; i++) codes.push((await unlockManager(m, "1111")).status);
+  check("3 wrong on cancel + 2 wrong on History are five 403s", codes.join() === "403,403,403,403,403", codes.join());
+  const lockedUnlock = await unlockManager(m);
+  check("then even the right PIN on History is a 429", lockedUnlock.status === 429 && (await json(lockedUnlock)).code === "pin_cooldown");
+  const lockedCancel = await cancel(CANCEL_PIN);
+  check("and cancel is cooling down too", lockedCancel.status === 429);
+  await pool.query("update cancel_pin_failures set failed_at = failed_at - interval '61 seconds'");
+  check("after 60 seconds the right PIN unlocks", (await unlockManager(m)).status === 200);
+  managerCookie = "";
+
+  const prevPin = process.env.CANCEL_PIN;
+  delete process.env.CANCEL_PIN;
+  process.env.MANAGER_PIN = "8642";
+  check("MANAGER_PIN works on its own", (await unlockManager(m, "8642")).status === 200);
+  managerCookie = "";
+  delete process.env.MANAGER_PIN;
+  process.env.CANCEL_PIN = prevPin;
+  const none = await (async () => {
+    delete process.env.CANCEL_PIN;
+    const r = await unlockManager(m, "1234");
+    process.env.CANCEL_PIN = prevPin;
+    return r;
+  })();
+  check("no PIN configured: History cannot be unlocked (503), never falls open", none.status === 503);
+  managerCookie = "";
 }
 
 async function s9_noTimeLimits(m: Mods): Promise<void> {
@@ -1088,6 +1205,8 @@ async function main(): Promise<void> {
     customers: (await import("../src/app/api/kitchen/customers/route")) as unknown as Mods["customers"],
     history: (await import("../src/app/api/kitchen/history/route")) as unknown as Mods["history"],
     historyCsv: (await import("../src/app/api/kitchen/history/csv/route")) as unknown as Mods["historyCsv"],
+    manager: (await import("../src/app/api/kitchen/manager/route")) as unknown as Mods["manager"],
+    revisions: (await import("../src/app/api/kitchen/orders/[id]/revisions/route")) as unknown as Mods["revisions"],
     print: (await import("../src/app/api/print/[secret]/route")) as unknown as Mods["print"],
   };
   kitchenCookie = `nmc_kitchen=${m.session.login(PASSWORD)}`;
@@ -1104,6 +1223,7 @@ async function main(): Promise<void> {
     await s9_noTimeLimits(m);
     await s10_beverages(m);
     await s11_cancelPin(m);
+    await s12_historyManagerPin(m);
   } finally {
     await pool.closeOrdersPool();
     console.log("\nstopping postgres…");

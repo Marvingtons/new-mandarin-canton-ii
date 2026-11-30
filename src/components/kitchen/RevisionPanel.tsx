@@ -1,5 +1,6 @@
 "use client";
 
+import { useManagerLock } from "@/components/kitchen/ManagerLock";
 import { useEffect, useState } from "react";
 import { formatCents } from "@/lib/money";
 import { formatPickupTime } from "@/lib/orders/businessDate";
@@ -36,12 +37,18 @@ export default function RevisionPanel({
   const [view, setView] = useState<RevisionsView | null>(null);
   const [failed, setFailed] = useState(false);
 
+  const { lock, touch } = useManagerLock();
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     fetch(`/api/kitchen/orders/${orderId}/revisions`, { cache: "no-store", signal: controller.signal })
-      .then((res) => (res.ok ? (res.json() as Promise<RevisionsView>) : Promise.reject(new Error(String(res.status)))))
+      .then((res) => {
+        // 歷史 re-locked while this card was open: back to the keypad.
+        if (res.status === 401) lock();
+        return res.ok ? (res.json() as Promise<RevisionsView>) : Promise.reject(new Error(String(res.status)));
+      })
       .then((data) => {
+        touch();
         setView(data);
         setFailed(false);
       })
@@ -49,7 +56,7 @@ export default function RevisionPanel({
         if ((err as { name?: string }).name !== "AbortError") setFailed(true);
       });
     return () => controller.abort();
-  }, [open, orderId, revision]);
+  }, [open, orderId, revision, lock, touch]);
 
   return (
     <section data-revisions className="mx-5 mb-3 rounded-staff-control bg-staff-bg px-4 py-1 shadow-[inset_0_0_0_2px_var(--color-staff-line-strong)]">

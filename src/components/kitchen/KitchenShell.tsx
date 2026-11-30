@@ -9,6 +9,7 @@ import { KitchenLiveProvider, useKitchenLive, type LiveSnapshot } from "@/compon
 import { PrinterAlerts, PrinterStatusStrip } from "@/components/kitchen/PrinterStatusStrip";
 import { SECTIONS, type KitchenSection } from "@/components/kitchen/kitchenSections";
 import Icon from "@/components/kitchen/Icon";
+import { ManagerLockProvider, ManagerPinPrompt, useManagerLock } from "@/components/kitchen/ManagerLock";
 import Button from "@/components/kitchen/ui/Button";
 import { buttonClass } from "@/components/kitchen/ui/buttonClass";
 import ShortcutHelp from "@/components/kitchen/ui/ShortcutHelp";
@@ -35,6 +36,7 @@ export default function KitchenShell({
   active,
   ordersConfigured,
   initial,
+  managerRemainingMs,
   children,
 }: {
   basePath: string;
@@ -42,14 +44,18 @@ export default function KitchenShell({
   ordersConfigured: boolean;
   /** Server-read orders and printers for the first paint. */
   initial: LiveSnapshot | null;
+  /** 歷史: ms left on this tablet's History unlock (server-read), or null when locked. */
+  managerRemainingMs: number | null;
   children: React.ReactNode;
 }) {
   return (
     <ToastProvider>
       <KitchenLiveProvider ordersConfigured={ordersConfigured} initial={initial}>
-        <ShellFrame basePath={basePath} active={active}>
-          {children}
-        </ShellFrame>
+        <ManagerLockProvider initialRemainingMs={managerRemainingMs}>
+          <ShellFrame basePath={basePath} active={active}>
+            {children}
+          </ShellFrame>
+        </ManagerLockProvider>
       </KitchenLiveProvider>
     </ToastProvider>
   );
@@ -98,6 +104,10 @@ function ShellFrame({
   const topRef = useRef<HTMLDivElement>(null);
   const [largeText, toggleLargeText] = useLargeText();
   const [helpOpen, setHelpOpen] = useState(false);
+  /* 歷史 is manager-only: while locked its tab wears a lock, and tapping it
+     asks for the PIN here, over whatever screen is open, then goes. */
+  const { unlocked: historyUnlocked } = useManagerLock();
+  const [historyPin, setHistoryPin] = useState(false);
 
   /* The header's real height (it wraps at 768px, grows under 大字, and a
      printer banner may sit under it), published for screens that fill what is
@@ -140,8 +150,20 @@ function ShellFrame({
 
             <nav aria-label={t("nav.main")} className={ui.seg}>
               {SECTIONS.map((s) => (
-                <Link key={s.id} href={`${basePath}${s.path}`} aria-current={s.id === active ? "page" : undefined}>
-                  <Icon name={s.icon} size={20} />
+                <Link
+                  key={s.id}
+                  href={`${basePath}${s.path}`}
+                  aria-current={s.id === active ? "page" : undefined}
+                  data-history-lock={s.id === "history" ? (historyUnlocked ? "open" : "locked") : undefined}
+                  aria-label={s.id === "history" && !historyUnlocked ? t("manager.tabLocked") : undefined}
+                  onClick={(e) => {
+                    if (s.id === "history" && !historyUnlocked && active !== "history") {
+                      e.preventDefault();
+                      setHistoryPin(true);
+                    }
+                  }}
+                >
+                  <Icon name={s.id === "history" && !historyUnlocked ? "lock" : s.icon} size={20} />
                   {t(s.label)}
                   {s.id === "board" && waiting > 0 && (
                     <span className={ui.count} aria-label={t("board.newOrders", { n: waiting })}>
@@ -193,6 +215,15 @@ function ShellFrame({
       </div>
       {children}
       {helpOpen && <ShortcutHelp onClose={() => setHelpOpen(false)} />}
+      {historyPin && (
+        <ManagerPinPrompt
+          onClose={() => setHistoryPin(false)}
+          onUnlocked={() => {
+            setHistoryPin(false);
+            go("history");
+          }}
+        />
+      )}
     </>
   );
 }

@@ -54,7 +54,9 @@ export default function ReprintDialog({
   useEffect(() => {
     if (!hasChanges) return;
     const controller = new AbortController();
-    fetch(`/api/kitchen/orders/${order.id}/revisions`, { cache: "no-store", signal: controller.signal })
+    // The reprint view: the change ticket list only, which the board may
+    // read without the History unlock.
+    fetch(`/api/kitchen/orders/${order.id}/revisions?view=reprint`, { cache: "no-store", signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { changeTickets?: ChangeTicketChoice[] } | null) => {
         // Only a ticket that printed or gave up can be printed again; a waiting one is still on its way.

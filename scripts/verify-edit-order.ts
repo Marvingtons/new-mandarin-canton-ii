@@ -74,6 +74,7 @@ interface Mods {
     GET: (r: Request, ctx: { params: Promise<{ secret: string }> }) => Promise<Response>;
     DELETE: (r: Request, ctx: { params: Promise<{ secret: string }> }) => Promise<Response>;
   };
+  manager: { POST: (r: Request) => Promise<Response> };
 }
 
 let cookie = "";
@@ -587,7 +588,20 @@ async function s12_revisions(m: Mods): Promise<void> {
   await drain(m);
   const o1 = (await m.repo.getOrderById(TENANT, id))!;
   await edit(m, id, 1, loaded(o1).slice(1));
+  // 歷史 is manager-only: locked, the full view is a 401; the board's 重印
+  // view (the change ticket list) still answers.
+  const locked = await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions`), ctx(id));
+  check("locked: the full view is a 401 manager_locked", locked.status === 401 && ((await locked.json()) as { code?: string }).code === "manager_locked");
+  const reprint = await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions?view=reprint`), ctx(id));
+  const reprintBody = (await reprint.json()) as { changeTickets?: { id: string; toRevision: number }[]; edits?: unknown };
+  check("locked: the 重印 view lists the two change tickets, nothing else", reprint.status === 200 && reprintBody.changeTickets?.length === 2 && reprintBody.edits === undefined);
+  const board = cookie;
+  const unlock = await m.manager.POST(
+    kitchenRequest("/api/kitchen/manager", { method: "POST", body: JSON.stringify({ pin: "2468" }) }),
+  );
+  cookie = `${board}; ${(unlock.headers.get("set-cookie") ?? "").split(";")[0]}`;
   const res = await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions`), ctx(id));
+  cookie = board;
   const body = (await res.json()) as { ok: boolean; revision: number; edits: { revision: number; diff: { added: unknown[]; removed: unknown[] } }[]; original: { items: unknown[] }; changeTickets: unknown[] };
   check("200, revision 2, two edits newest first", res.status === 200 && body.revision === 2 && body.edits.map((e) => e.revision).join() === "2,1");
   check("edit 1 added, edit 2 removed", body.edits[1].diff.added.length === 1 && body.edits[0].diff.removed.length === 1);
@@ -647,6 +661,7 @@ async function main(): Promise<void> {
     webOrders: (await import("../src/app/api/orders/route")) as unknown as Mods["webOrders"],
     edit: (await import("../src/app/api/kitchen/orders/[id]/edit/route")) as unknown as Mods["edit"],
     revisions: (await import("../src/app/api/kitchen/orders/[id]/revisions/route")) as unknown as Mods["revisions"],
+    manager: (await import("../src/app/api/kitchen/manager/route")) as unknown as Mods["manager"],
     orderAction: (await import("../src/app/api/kitchen/orders/[id]/route")) as unknown as Mods["orderAction"],
     print: (await import("../src/app/api/print/[secret]/route")) as unknown as Mods["print"],
   };

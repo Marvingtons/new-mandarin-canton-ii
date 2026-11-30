@@ -1,5 +1,6 @@
 import { publicTenant } from "@/config/tenant.server";
 import { hasKitchenSessionFromRequest } from "@/lib/auth/kitchenSession";
+import { requireManager } from "@/lib/auth/managerUnlock";
 import { isOrdersDbConfigured } from "@/lib/db/postgres";
 import { CSV_HEADER, csvRow, parseHistoryParams } from "@/lib/orders/history";
 import { iterateOrders } from "@/lib/orders/repository";
@@ -13,6 +14,9 @@ import { iterateOrders } from "@/lib/orders/repository";
  * exactly the rows the screen counted.
  *
  * Starts with a UTF-8 BOM: Excel otherwise opens 中文 as mojibake.
+ *
+ * MANAGER ONLY, like the list (lib/auth/managerUnlock.ts): 401 without a live
+ * History unlock; a download slides it.
  */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,6 +25,8 @@ export async function GET(request: Request): Promise<Response> {
   if (!hasKitchenSessionFromRequest(request)) {
     return new Response("unauthorized", { status: 401 });
   }
+  const manager = requireManager(request);
+  if (manager.denied) return manager.denied;
   if (!isOrdersDbConfigured()) {
     return new Response("The order database is not configured.", { status: 503 });
   }
@@ -67,6 +73,7 @@ export async function GET(request: Request): Promise<Response> {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="orders-${from}-to-${to}.csv"`,
       "cache-control": "no-store",
+      "set-cookie": manager.renew,
     },
   });
 }

@@ -1,3 +1,4 @@
+import { managerRemainingMs } from "@/lib/auth/managerUnlock";
 import "server-only";
 
 import type { Metadata } from "next";
@@ -133,6 +134,7 @@ export async function KitchenFrame({
           active={active}
           ordersConfigured={isOrdersDbConfigured()}
           initial={await firstSnapshot()}
+          managerRemainingMs={await managerRemainingMs()}
         >
           {children}
         </KitchenShell>

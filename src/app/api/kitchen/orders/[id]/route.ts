@@ -1,12 +1,12 @@
 import { z } from "zod";
-import { cancelPin, publicTenant } from "@/config/tenant.server";
+import { managerPin, publicTenant } from "@/config/tenant.server";
 import { hasKitchenSessionFromRequest, kitchenSessionKey } from "@/lib/auth/kitchenSession";
 import {
   CANCEL_PIN_ACTOR,
-  cancelPinCooldown,
-  cancelPinMatches,
-  recordCancelPinFailure,
-} from "@/lib/auth/cancelPin";
+  managerPinCooldown,
+  managerPinMatches,
+  recordManagerPinFailure,
+} from "@/lib/auth/managerPin";
 import {
   cancelOrder,
   getOrderById,
@@ -138,15 +138,16 @@ export async function POST(
   // cleared so nothing reads as in flight. Never re-offered to the printer.
   //
   // MANAGER PIN. Staff take, print and edit orders on the board password
-  // alone; cancelling one needs CANCEL_PIN as well, checked HERE (the client
+  // alone; cancelling one needs MANAGER_PIN as well, checked HERE (the client
   // never learns it). No PIN: 401. Wrong: 403, and counted per tablet
-  // session; 5 wrong in 10 minutes: 429 for 60 seconds (lib/auth/cancelPin).
+  // session on the counter the History unlock shares; 5 wrong in 10
+  // minutes: 429 for 60 seconds (lib/auth/managerPin).
   // Undo of a cancel is the "undo" action above and needs no PIN.
   if (body.action === "cancel") {
-    const expected = cancelPin();
+    const expected = managerPin();
     if (expected === null) {
       return Response.json(
-        { ok: false, code: "pin_unconfigured", error: "No cancel PIN is set (CANCEL_PIN)." },
+        { ok: false, code: "pin_unconfigured", error: "No manager PIN is set (MANAGER_PIN)." },
         { status: 503 },
       );
     }
@@ -154,15 +155,15 @@ export async function POST(
       return Response.json({ ok: false, code: "pin_required", error: "The manager PIN is required to cancel." }, { status: 401 });
     }
     const sessionKey = kitchenSessionKey(request) ?? "unknown";
-    const wait = await cancelPinCooldown(tenant.tenantId, sessionKey);
+    const wait = await managerPinCooldown(tenant.tenantId, sessionKey);
     if (wait > 0) {
       return Response.json(
         { ok: false, code: "pin_cooldown", retryAfterSeconds: wait, error: "Too many wrong PINs. Wait, then try again." },
         { status: 429, headers: { "retry-after": String(wait) } },
       );
     }
-    if (!cancelPinMatches(body.pin, expected)) {
-      const after = await recordCancelPinFailure(tenant.tenantId, sessionKey);
+    if (!managerPinMatches(body.pin, expected)) {
+      const after = await recordManagerPinFailure(tenant.tenantId, sessionKey);
       return Response.json(
         { ok: false, code: "pin_wrong", retryAfterSeconds: after, error: "Wrong PIN." },
         { status: 403 },
