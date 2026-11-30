@@ -11,24 +11,39 @@
  * wrong PIN counts toward the 5-in-10-minutes limit.
  */
 import { createHmac } from "node:crypto";
-import { createInterface } from "node:readline";
 
 const HOST = "https://newmandarincantonii.com";
-function ask(label) {
-  return new Promise((resolve) => {
-    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    rl.question(label, (a) => {
-      rl.close();
-      process.stdout.write("\n");
-      resolve(a);
-    });
-    rl._writeToOutput = () => {};
-  });
+if (!process.stdin.isTTY) {
+  console.error("Run this in a terminal: it asks for a password and will not echo it.");
+  process.exit(2);
 }
-process.stdout.write("Board password: ");
-const password = await ask("");
-process.stdout.write("Manager PIN: ");
-const pin = (await ask("")).trim();
+// Raw before the first prompt and through both, so nothing typed is ever echoed.
+process.stdin.setRawMode(true);
+process.stdin.setEncoding("utf8");
+let pending = "";
+let wake = () => {};
+process.stdin.on("data", (d) => {
+  pending += d;
+  wake();
+});
+async function ask(label) {
+  process.stdout.write(label);
+  let value = "";
+  for (;;) {
+    while (pending === "") await new Promise((r) => (wake = r));
+    const c = pending[0];
+    pending = pending.slice(1);
+    if (c === "\u0003") process.exit(130);
+    if (c === "\r" || c === "\n") break;
+    value = c === "\u007f" || c === "\b" ? value.slice(0, -1) : value + c;
+  }
+  process.stdout.write("\n");
+  return value;
+}
+const password = await ask("Board password (hidden): ");
+const pin = (await ask("Manager PIN (hidden): ")).trim();
+process.stdin.setRawMode(false);
+process.stdin.pause();
 
 const exp = Date.now() + 15 * 60_000;
 const board = `nmc_kitchen=${exp}.${createHmac("sha256", password).update(`kitchen.${exp}`).digest("hex")}`;
