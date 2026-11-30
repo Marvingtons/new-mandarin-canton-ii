@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { E2E_KITCHEN_PASSWORD } from "./env";
+import { unlockHistory } from "./manager";
 import { enableTestMode } from "./testMode";
 
 /**
@@ -90,7 +91,8 @@ test("九折 toggles the totals, and the register copy prints the line", async (
   const sent = response.request().postDataJSON() as Record<string, unknown>;
   expect(sent.discount).toBe("10off");
   expect(Object.keys(sent).some((k) => /cents|amount|total/i.test(k))).toBe(false);
-  const body = (await response.json()) as { ok: boolean; order: { id: number; totalCents: number } };
+  const body = (await response.json()) as { ok: boolean; order: { id: number; orderNumber: string; totalCents: number } };
+  const orderNumber = body.order.orderNumber;
   expect(body.ok, JSON.stringify(body)).toBe(true);
   expect(body.order.totalCents).toBe(1658);
 
@@ -137,6 +139,21 @@ test("九折 toggles the totals, and the register copy prints the line", async (
   await page.goto(`/kitchen/pos?edit=${body.order.id}`);
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(total).toHaveText("$18.43");
+
+  // And on again, so History has an edit each way.
+  await toggle.click();
+  await page.locator('[data-action="print"]').click();
+  await page.locator('[data-action="confirm-edit"]').click();
+  await expect(page).toHaveURL(/\/kitchen$/);
+
+  // History says which way each edit moved it, with the amount.
+  await unlockHistory(page);
+  await page.goto("/kitchen/history");
+  await page.locator("li > button[aria-expanded]", { hasText: orderNumber }).first().click();
+  const past = page.locator(`article[data-order-id="${body.order.id}"]`);
+  await past.locator('[data-action="toggle-revisions"]').click();
+  await expect(past.locator('[data-revision-entry="1"] [data-revision-discount]')).toHaveText("取消 九折 10% off $1.70");
+  await expect(past.locator('[data-revision-entry="2"] [data-revision-discount]')).toHaveText("加 九折 10% off -$1.70");
 
   await context.close();
 });

@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "prebuild": "node scripts/check-site-cjk-font.mjs && npm run -s verify:ticket-glyphs",
+    "gate": "node scripts/ci-gate.mjs --force",
+    "prebuild": "node scripts/ci-gate.mjs && node scripts/check-site-cjk-font.mjs && npm run -s verify:ticket-glyphs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
@@ -29,6 +30,7 @@
     "dev:db": "tsx --conditions=react-server scripts/dev-orders-db.ts",
     "build:cf": "npm run -s verify:ticket-glyphs && opennextjs-cloudflare build",
     "preview:cf": "opennextjs-cloudflare preview",
+    "upload:cf": "node scripts/upload-version.mjs",
     "deploy:cf": "opennextjs-cloudflare deploy",
     "typecheck": "tsc --noEmit",
     "typecheck:worker": "tsc -p tsconfig.worker.json",

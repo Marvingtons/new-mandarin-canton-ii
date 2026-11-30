@@ -18,6 +18,14 @@ const PORT = Number(process.env.E2E_PORT ?? 3100);
 const POOL_PORT = PORT + 1;
 const POOL_DB_PORT = 55442;
 
+/**
+ * Playwright's default is SIGKILL, and a killed Postgres leaves its System V
+ * shared memory segment behind: two a run, against macOS's 32, after which no
+ * test database starts ("No space left on device"). SIGTERM lets e2e-server
+ * stop it.
+ */
+const GRACEFUL = { signal: "SIGTERM" as const, timeout: 20_000 };
+
 export default defineConfig({
   testDir: "tests/e2e",
   fullyParallel: false,
@@ -62,12 +70,14 @@ export default defineConfig({
       url: `http://localhost:${PORT}`,
       reuseExistingServer: true,
       timeout: 120_000,
+      gracefulShutdown: GRACEFUL,
     },
     {
       command: "npx tsx scripts/e2e-server.ts",
       url: `http://localhost:${POOL_PORT}`,
       reuseExistingServer: true,
       timeout: 120_000,
+      gracefulShutdown: GRACEFUL,
       env: { E2E_PORT: String(POOL_PORT), E2E_DB_PORT: String(POOL_DB_PORT), PRINTER_POOL: "on" },
     },
   ],

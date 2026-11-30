@@ -45,7 +45,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "pg";
 
-const PORT = 55451;
+// VERIFY_PORT_OFFSET: scripts/ci-gate.mjs runs the PRINTER_POOL=on rerun beside this one.
+const PORT = 55451 + Number(process.env.VERIFY_PORT_OFFSET ?? 0);
 const DB = "nmc_claim_no_skip";
 const TENANT = "claim-no-skip";
 const PASSWORD = "verify-claim-no-skip-password";
