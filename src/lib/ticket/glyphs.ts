@@ -45,6 +45,7 @@ import {
 import { restaurant } from "@/data/restaurant";
 import { riceGlyphStrings } from "@/lib/menu/rice";
 import { preparationGlyphStrings } from "@/lib/menu/preparation";
+import { DISCOUNT_PRESETS } from "@/lib/orders/discount";
 
 /**
  * Every fixed string the ticket renders. render.ts must use these constants
@@ -100,6 +101,12 @@ export const TICKET_LABELS = {
   revised: "已改",
   /** The drinks block at the bottom of the items: 飲品 DRINKS. */
   drinks: "飲品",
+  /**
+   * 九折 on a register copy (lib/orders/discount.ts). The preset labels
+   * themselves join the subset through DISCOUNT_PRESETS below; this is the
+   * 改單 line that says one was taken off: 取消 九折 10% off.
+   */
+  discountRemoved: "取消",
 } as const;
 
 /**
@@ -117,6 +124,8 @@ export const REPORT_LABELS = {
   totals: "金額",
   subtotal: "小計",
   charges: "加價",
+  /** 九折 and any later preset, summed: the TOTALS row between Charges and Tax. */
+  discounts: "折扣",
   tax: "稅",
   tip: "小費",
   trays: "餐盤",
@@ -158,6 +167,10 @@ const LATIN_AND_SYMBOLS =
 export const TICKET_UI_GLYPHS =
   Object.values(TICKET_LABELS).join("") +
   Object.values(REPORT_LABELS).join("") +
+  // 九折 and any later preset: printed on the register copy and the 日結.
+  Object.values(DISCOUNT_PRESETS)
+    .map((p) => p.label + p.labelEn)
+    .join("") +
   LATIN_AND_SYMBOLS;
 
 /**

@@ -780,6 +780,7 @@ button.who {
 /* Print, with 加飯 beside it when the menu has #116 to sell. */
 .footRow {
   display: flex;
+  flex-wrap: wrap;
   gap: calc(var(--spacing) * 2);
   min-width: 0;
 }
@@ -815,7 +816,10 @@ button.who {
 button.print {
   min-height: calc(var(--spacing) * 18);
   flex: 1 1 0;
-  min-width: 0;
+  /* 九折 and 加飯 beside it leave a narrow ticket column too little room for
+     "列印 Print $152.03": below this width Print takes its own row under them
+     instead of squeezing its total out of the button. */
+  min-width: calc(200 * var(--staff-u));
   width: 100%;
   font-size: var(--text-staff-title);
   justify-content: space-between;
@@ -1160,4 +1164,15 @@ span.who {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
+}
+
+/* 九折 10% off: a toggle beside 加飯, the same size. On reads as the brand
+   fill, like the lunch override, so a discounted ticket is obvious. */
+.discountBtn[aria-pressed="true"] {
+  background: var(--color-staff-brand);
+  color: var(--color-staff-on-brand);
+  box-shadow: none;
+}
+.discountBtn[aria-pressed="true"] .en {
+  color: inherit;
 }

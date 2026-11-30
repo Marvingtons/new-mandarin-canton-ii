@@ -160,6 +160,18 @@ export interface OrderTotals {
    */
   tipCents: number;
   totalCents: number;
+  /**
+   * 九折: cents taken off the pre-tax subtotal (lib/orders/discount.ts).
+   * Absent on every order without one, including all orders from before
+   * discounts existed: read it through discountCentsOf(), which gives 0.
+   * `subtotalCents` above stays the pre-discount figure; tax is on the
+   * discounted amount.
+   */
+  discountCents?: number;
+  /** What prints: "九折". Present exactly when discountCents is. */
+  discountLabel?: string;
+  /** The preset ("10off"), so 改單 can load the toggle. */
+  discountId?: string;
 }
 
 export interface OrderCustomer {

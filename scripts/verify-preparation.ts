@@ -308,6 +308,16 @@ async function orDishChecks(): Promise<void> {
         const stored = withPick.lines[0].modifiers.find((m) => m.id === d.pick);
         check(`${d.id} @ ${size.id}: the stored line carries the choice`, stored?.nameEn === d.en && stored?.nameZh === d.zh);
       }
+      /* 九折 is whole-order money: it must not touch the line. Same lines,
+         same prices, same preparation choice, with or without it. */
+      const discounted = composeOrder(menu, [{ itemId: it.id, sizeId: size.id, modifierIds: [...base, d.pick], quantity: 1 }], { taxRateBps: 875, lunchAllowed: true, allowStaffOnly: true, discount: "10off" });
+      check(
+        `${d.id} @ ${size.id}: 九折 leaves the line, its price and its choice untouched`,
+        withPick.ok && discounted.ok && JSON.stringify(discounted.lines) === JSON.stringify(withPick.lines) &&
+          discounted.totals.subtotalCents === withPick.totals.subtotalCents && (discounted.totals.discountCents ?? 0) > 0,
+      );
+      const missingChoice = composeOrder(menu, [{ itemId: it.id, sizeId: size.id, modifierIds: base, quantity: 1 }], { taxRateBps: 875, lunchAllowed: true, allowStaffOnly: true, discount: "10off" });
+      check(`${d.id} @ ${size.id}: 九折 does not let a line with no choice through`, !missingChoice.ok);
     }
 
     const line = resolveOrderLine(it, itemSizes(it)[0].id, [

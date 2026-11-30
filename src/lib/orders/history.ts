@@ -1,3 +1,4 @@
+import { discountCentsOf } from "@/lib/orders/discount";
 import { z } from "zod";
 import {
   ORDER_CHANNELS,
@@ -182,6 +183,9 @@ export const CSV_HEADER = [
   // Who authorised a cancel (migration 019): "manager-pin", or empty.
   // Appended, for the same reason as station.
   "cancelled_by",
+  // What a discount took off; 0.00 without one. subtotal - discount + tax =
+  // total. Appended, for the same reason as station.
+  "discount",
 ] as const;
 
 /** RFC 4180 quoting, plus a leading-apostrophe guard against formula injection. */
@@ -240,6 +244,7 @@ export function csvRow(order: Order, timezone: string): string {
     order.status,
     order.station,
     order.cancelledBy ?? "",
+    dollars(discountCentsOf(order.totals)),
   ]
     .map((v) => csvCell(String(v ?? "")))
     .join(",");

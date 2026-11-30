@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MAX_CHARGE_CENTS, MAX_CHARGE_NAME } from "@/lib/kitchen/customCharge";
+import { DISCOUNT_IDS } from "@/lib/orders/discount";
 
 /**
  * The wire shape of a submitted order — and, just as importantly, the shape it
@@ -81,6 +82,12 @@ const staffCommon = {
   staffNote: z.string().max(500).optional(),
   /** Staff override: allow lunch specials outside 11:00 to 15:00. */
   lunchOverride: z.boolean().optional(),
+  /**
+   * 九折: a whole-order discount PRESET, never an amount or a rate
+   * (lib/orders/discount.ts). The server prices it. The web's
+   * OrderRequestSchema has no such key, so a web body with one is a 400.
+   */
+  discount: z.enum(DISCOUNT_IDS).optional(),
   idempotencyKey: z.string().min(8).max(200),
 };
 
@@ -128,6 +135,12 @@ export const OrderEditRequestSchema = z.strictObject({
   /** Empty is allowed through so the server can answer "use Cancel". */
   lines: z.array(StaffLineSchema).max(60),
   lunchOverride: z.boolean().optional(),
+  /**
+   * 九折: a preset turns it on, null turns it off, ABSENT keeps what the order
+   * has. Absent must not mean off: a tablet still on a page from before
+   * discounts never sends it, and would raise the customer's total.
+   */
+  discount: z.enum(DISCOUNT_IDS).nullable().optional(),
   /** A COMPLETED order prints a change ticket only when staff ask. */
   printChange: z.boolean().optional(),
   /** Price and diff it, write nothing: the confirm sheet. */

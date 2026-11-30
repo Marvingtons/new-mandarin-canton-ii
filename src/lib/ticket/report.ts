@@ -1,5 +1,6 @@
 import "server-only";
 
+import { DISCOUNT_PRESETS, POS_DISCOUNT_ID } from "@/lib/orders/discount";
 import { Resvg, ensureResvg } from "@/lib/ticket/resvg";
 import { loadTicketFonts } from "@/lib/ticket/font";
 import { loadTicketMetrics } from "@/lib/ticket/measure";
@@ -210,6 +211,11 @@ export async function composeReportSvg(
   }
   c.rule(MIN_RULE_PX, 4, 4);
   row(`${R.all} All`, countMoney(all), { weight: 700 });
+  // 九折 ×N: how many of these orders carried the discount. Only on a day
+  // that has one, like the 折扣 row below.
+  if ((all.discountCount ?? 0) > 0) {
+    c.text(`${DISCOUNT_PRESETS[POS_DISCOUNT_ID].label} ×${all.discountCount}`, { size: BODY, lineHeight: ROW_LH });
+  }
 
   /* ------------------------------------------------------------- TOTALS -- */
 
@@ -217,6 +223,9 @@ export async function composeReportSvg(
   const one = (cents: number) => [{ text: money(cents), right: MONEY_RIGHT }];
   row(`${R.subtotal} Subtotal`, one(all.subtotalCents));
   if (all.chargesCents !== 0) row(`${R.charges} Charges`, one(all.chargesCents));
+  // 折扣: Subtotal stays pre-discount, so the column reads
+  // Subtotal + Charges - Discounts + Tax = TOTAL on every scope.
+  if ((all.discountCents ?? 0) !== 0) row(`${R.discounts} Discounts`, one(-all.discountCents));
   row(`${R.tax} Tax`, one(all.taxCents));
   if (all.tipCents !== 0) {
     // Dormant: every writer stores 0 today. Printed only so a day that ever

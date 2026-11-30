@@ -230,7 +230,7 @@ async function main(): Promise<void> {
 
     // Each of these is a client trying to tell the server what the order
     // costs. Under the OLD rate, at that. Every one must be refused.
-    const moneyFields = ["taxCents", "tax", "total", "totalCents", "subtotalCents", "amount"];
+    const moneyFields = ["taxCents", "tax", "total", "totalCents", "subtotalCents", "amount", "discount", "discountCents"];
     for (const field of moneyFields) {
       const rejected = !OrderRequestSchema.safeParse({ ...valid, [field]: 874 })
         .success;
@@ -253,6 +253,152 @@ async function main(): Promise<void> {
       !moneyFields.some((f) => keys.has(f)),
       [...keys].join(", "),
     );
+  }
+
+  /* ------------------------------------------------- 九折 discount -- */
+  console.log("\n九折 10% off (lib/orders/discount.ts)");
+  {
+    const { composeOrder } = await import("../src/lib/orders/compose");
+    const { priceEdit } = await import("../src/lib/orders/editPricing");
+    const { catalogMenu } = await import("../src/lib/menu/catalog");
+    const { StaffOrderRequestSchema, OrderEditRequestSchema } = await import("../src/lib/orders/requestSchema");
+    const menu = catalogMenu();
+    /** Exact half-up of `cents` x `bps` / 10000, in BigInt: the reference. */
+    const halfUp = (cents: number, bps: number): number =>
+      Number((BigInt(cents) * BigInt(bps) * BigInt(2) + BigInt(10000)) / BigInt(20000));
+    const custom = (amountCents: number, quantity = 1) => ({
+      custom: true as const,
+      name: "Test",
+      amountCents,
+      quantity,
+    });
+    const staff = { taxRateBps: RATE_BPS, lunchAllowed: true, allowStaffOnly: true };
+
+    // $19.95: 199.5c off rounds UP to 200c; tax on $17.95.
+    const a = composeOrder(menu, [custom(1995)], { ...staff, discount: "10off" });
+    check("$19.95 prices", a.ok);
+    if (a.ok) {
+      equals("$19.95: 10% is 199.5c, rounds half-up to 200c", a.totals.discountCents, 200);
+      equals("$19.95: subtotal stays the pre-discount 1995c", a.totals.subtotalCents, 1995);
+      equals("$19.95: tax is on 1795c (157.06c -> 157c)", a.totals.taxCents, 157);
+      equals("$19.95: total = 1995 - 200 + 157", a.totals.totalCents, 1952);
+      equals("label stored as 九折", a.totals.discountLabel, "九折");
+    }
+
+    // $0.05: 0.5c off rounds UP to 1c; 4c taxable, 0.35c tax rounds to 0.
+    const b = composeOrder(menu, [custom(5)], { ...staff, discount: "10off" });
+    if (b.ok) {
+      equals("$0.05: 0.5c rounds half-up to 1c", b.totals.discountCents, 1);
+      equals("$0.05: tax on 4c is 0c", b.totals.taxCents, 0);
+      equals("$0.05: total 4c", b.totals.totalCents, 4);
+    } else check("$0.05 prices", false, b.error);
+
+    // Charges + discount: a dish with a 加價 surcharge plus a 自訂 line. The
+    // discount is on the WHOLE pre-tax subtotal, charges included.
+    const c = composeOrder(
+      menu,
+      [
+        {
+          itemId: "bbq-spareribs",
+          sizeId: "regular",
+          modifierIds: [],
+          quantity: 2,
+          surcharge: { amountCents: 300, label: "Extra shrimp" },
+        },
+        custom(1234, 3),
+      ],
+      { ...staff, discount: "10off" },
+    );
+    const cPlain = composeOrder(
+      menu,
+      [
+        {
+          itemId: "bbq-spareribs",
+          sizeId: "regular",
+          modifierIds: [],
+          quantity: 2,
+          surcharge: { amountCents: 300, label: "Extra shrimp" },
+        },
+        custom(1234, 3),
+      ],
+      staff,
+    );
+    if (c.ok && cPlain.ok) {
+      const sub = c.lines.reduce((n, l) => n + l.lineCents, 0);
+      const off = halfUp(sub, 1000);
+      equals("charges + discount: subtotal includes the surcharge and the 自訂 line", c.totals.subtotalCents, sub);
+      equals("charges + discount: 10% of the whole subtotal, half-up", c.totals.discountCents, off);
+      equals("tax on the DISCOUNTED base", c.totals.taxCents, halfUp(sub - off, RATE_BPS));
+      check(
+        "tax on the discounted base differs from tax on the subtotal",
+        c.totals.taxCents !== taxCents(sub, RATE_BPS),
+        `${c.totals.taxCents} vs ${taxCents(sub, RATE_BPS)}`,
+      );
+      equals("total = subtotal - discount + tax", c.totals.totalCents, sub - off + c.totals.taxCents);
+      equals("same cart without 九折: no discount fields", cPlain.totals.discountCents, undefined);
+      equals("same cart without 九折: tax on the full subtotal", cPlain.totals.taxCents, taxCents(sub, RATE_BPS));
+    } else check("charges + discount prices", false, `${!c.ok && c.error} ${!cPlain.ok && cPlain.error}`);
+
+    // Every subtotal from 1c to $50.00: the discount matches the BigInt
+    // reference and the total adds up, so no float dust anywhere.
+    let bad = 0;
+    for (let cents = 1; cents <= 5000; cents++) {
+      const r = composeOrder(menu, [custom(cents)], { ...staff, discount: "10off" });
+      if (!r.ok) { bad++; continue; }
+      const off = halfUp(cents, 1000);
+      const tax = halfUp(cents - off, RATE_BPS);
+      if ((r.totals.discountCents ?? 0) !== off || r.totals.taxCents !== tax || r.totals.totalCents !== cents - off + tax) bad++;
+    }
+    equals("1c..$50.00: discount, tax and total match the exact reference", bad, 0);
+
+    // Staff only, by schema and by compose.
+    const webTry = composeOrder(menu, [{ itemId: "kung-pao-chicken", sizeId: "individual", modifierIds: [], quantity: 1 }], {
+      taxRateBps: RATE_BPS,
+      lunchAllowed: true,
+      discount: "10off",
+    });
+    check("composeOrder refuses a discount without allowStaffOnly", !webTry.ok);
+
+    const staffBody = {
+      lines: [custom(1000)],
+      channel: "phone",
+      customer: {},
+      pickup: { time: "asap" },
+      idempotencyKey: "discount-test-0001",
+    };
+    check("the staff schema takes discount: \"10off\"", StaffOrderRequestSchema.safeParse({ ...staffBody, discount: "10off" }).success);
+    for (const bad of ["20off", 1000, { kind: "percent", bps: 1000 }, true]) {
+      check(
+        `the staff schema refuses discount: ${JSON.stringify(bad)}`,
+        !StaffOrderRequestSchema.safeParse({ ...staffBody, discount: bad }).success,
+      );
+    }
+    check(
+      "the staff schema refuses a discount AMOUNT",
+      !StaffOrderRequestSchema.safeParse({ ...staffBody, discountCents: 200 }).success,
+    );
+    check(
+      "the edit schema takes discount: \"10off\"",
+      OrderEditRequestSchema.safeParse({ baseRevision: 0, editToken: "edit-token-1", lines: [custom(1000)], discount: "10off" }).success,
+    );
+
+    // 改單: kept lines keep their price; the discount follows the new sum.
+    if (a.ok) {
+      const edited = priceEdit(menu, a.lines, [{ ...custom(1995), lineId: "orig:0" }, custom(500)], {
+        taxRateBps: RATE_BPS,
+        lunchAllowed: true,
+        discount: "10off",
+      });
+      if (edited.ok) {
+        equals("改單 with 九折: 10% of the new 2495c, half-up", edited.totals.discountCents, halfUp(2495, 1000));
+        equals("改單 with 九折: tax on the discounted base", edited.totals.taxCents, halfUp(2495 - 250, RATE_BPS));
+      } else check("改單 prices", false, edited.error);
+      const off = priceEdit(menu, a.lines, [{ ...custom(1995), lineId: "orig:0" }], { taxRateBps: RATE_BPS, lunchAllowed: true });
+      if (off.ok) {
+        equals("改單 without the flag: discount gone", off.totals.discountCents, undefined);
+        equals("改單 without the flag: back to full tax", off.totals.taxCents, taxCents(1995, RATE_BPS));
+      }
+    }
   }
 
   console.log(

@@ -190,6 +190,7 @@ export async function POST(request: Request): Promise<Response> {
       bypass,
     }),
     allowStaffOnly: true,
+    discount: body.discount ?? null,
   });
   if (!composed.ok) {
     return refuse(composed.reason === "item_unavailable" ? "item_unavailable" : "rejected", composed.error);

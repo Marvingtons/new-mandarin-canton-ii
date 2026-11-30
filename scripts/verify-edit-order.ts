@@ -599,6 +599,111 @@ async function s12_revisions(m: Mods): Promise<void> {
   check("edit without a session: 401", noSession.status === 401);
 }
 
+async function s13_discount(m: Mods): Promise<void> {
+  console.log("\n13. 九折 on or off is an edit; it prints on the register copy only");
+  await reset(m);
+  const id = await place(m, [line(m, "beef-broccoli", undefined, 2)]);
+  check("the first ticket prints", (await drain(m)) === 1);
+  const before = (await m.repo.getOrderById(TENANT, id))!;
+  const halfUp = (cents: number, bps: number) => Number((BigInt(cents) * BigInt(bps) * BigInt(2) + BigInt(10000)) / BigInt(20000));
+  const sub = before.totals.subtotalCents;
+
+  const same = await edit(m, id, 0, loaded(before), { dryRun: true });
+  check("the same lines without the flag are still no change", same.status === 200 && same.body.noChanges === true);
+
+  const dry = await edit(m, id, 0, loaded(before), { discount: "10off", dryRun: true });
+  check(
+    "the dry run sees 九折 as a change, priced by the server",
+    dry.status === 200 && dry.body.noChanges === false && dry.body.totals?.totalCents === sub - halfUp(sub, 1000) + halfUp(sub - halfUp(sub, 1000), 875),
+    JSON.stringify(dry.body).slice(0, 240),
+  );
+
+  const on = await edit(m, id, 0, loaded(before), { discount: "10off" });
+  const onTicket = on.body.changeTicket as unknown as { diff: { added: unknown[]; removed: unknown[]; changed: unknown[] }; discount?: { afterCents: number; beforeCents: number } } | null;
+  check(
+    "turning 九折 on alone saves and queues a change ticket that carries only the discount",
+    on.status === 200 && !!onTicket && onTicket.diff.added.length === 0 && onTicket.diff.removed.length === 0 &&
+      onTicket.diff.changed.length === 0 && onTicket.discount?.afterCents === halfUp(sub, 1000),
+    JSON.stringify(on.body).slice(0, 240),
+  );
+  const after = (await m.repo.getOrderById(TENANT, id))!;
+  check("the order's totals carry the discount", after.totals.discountCents === halfUp(sub, 1000) && after.totals.subtotalCents === sub);
+
+  const token = await poll(m);
+  check("the change ticket is offered", token !== null);
+  const body = await m.repo.printBodyFor(TENANT, after, token!);
+  const opts = { timezone: TIMEZONE, copies: 2, copyRoles: ["kitchen", "register"] as ("kitchen" | "register")[], change: body.change, revision: body.revision };
+  const plan = m.render.effectiveCopyPlan(opts);
+  check("its job prints ONE copy, the register copy", plan.copies === 1 && plan.copyRoles?.join() === "register", JSON.stringify(plan.copyRoles));
+  const composed = await m.render.composeTicketSvg(body.order, opts);
+  const text = composed.lines.map((l) => l.text);
+  check(
+    "the register copy says 九折 10% off with the amount and the new total",
+    composed.money.length === 1 && composed.money[0].role === "register" && text.includes("九折 10% off") &&
+      text.includes(`-$${(halfUp(sub, 1000) / 100).toFixed(2)}`),
+    text.join(" | ").slice(-300),
+  );
+  await fetchBody(m, token!);
+  await confirm(m, token!);
+
+  // A dish change while 九折 is on: a normal two-copy change ticket.
+  const dish = await edit(m, id, 1, [...loaded(after), line(m, "egg-rolls")], { discount: "10off" });
+  const dishTicket = dish.body.changeTicket as unknown as { discount?: unknown } | null;
+  check("adding a dish with 九折 kept on is a normal change ticket, no discount line", dish.status === 200 && !!dishTicket && dishTicket.discount === undefined);
+  const after2 = (await m.repo.getOrderById(TENANT, id))!;
+  check(
+    "the discount follows the new subtotal",
+    after2.totals.discountCents === halfUp(after2.totals.subtotalCents, 1000),
+    JSON.stringify(after2.totals),
+  );
+  const t2 = await poll(m);
+  const body2 = await m.repo.printBodyFor(TENANT, after2, t2!);
+  check(
+    "and keeps its kitchen copy",
+    m.render.effectiveCopyPlan({ timezone: TIMEZONE, copies: 2, copyRoles: ["kitchen", "register"], change: body2.change }).copies === 2,
+  );
+  await fetchBody(m, t2!);
+  await confirm(m, t2!);
+
+  // A tablet still on the page from before 九折 sends no flag at all: that
+  // must KEEP the discount. Only an explicit null takes it off.
+  const stale = await edit(m, id, 2, loaded(after2), { dryRun: true });
+  check("no flag at all (an old tablet): nothing changed, the discount stays", stale.body.noChanges === true && stale.body.totals?.totalCents === after2.totals.totalCents, JSON.stringify(stale.body.totals));
+  const staleDish = await edit(m, id, 2, [...loaded(after2), line(m, "egg-rolls")], { dryRun: true });
+  const staleTotals = staleDish.body.totals as unknown as { subtotalCents: number; discountCents?: number } | undefined;
+  check("an old tablet adding a dish keeps 九折, on the new subtotal", !!staleTotals && staleTotals.discountCents === halfUp(staleTotals.subtotalCents, 1000), JSON.stringify(staleTotals));
+  const badOff = await edit(m, id, 2, loaded(after2), { discount: "", dryRun: true });
+  check("only null means off: an empty string is a 400", badOff.status === 400);
+
+  const off = await edit(m, id, 2, loaded(after2), { discount: null });
+  const offTicket = off.body.changeTicket as unknown as { discount?: { afterCents: number; beforeCents: number } } | null;
+  check(
+    "turning 九折 off alone is an edit too",
+    off.status === 200 && offTicket?.discount?.afterCents === 0 && offTicket.discount.beforeCents === after2.totals.discountCents,
+    JSON.stringify(off.body).slice(0, 200),
+  );
+  const after3 = (await m.repo.getOrderById(TENANT, id))!;
+  check("and the order is back to full price", after3.totals.discountCents === undefined && after3.totals.taxCents === halfUp(after3.totals.subtotalCents, 875));
+  const t3 = await poll(m);
+  const body3 = await m.repo.printBodyFor(TENANT, after3, t3!);
+  const offText = (await m.render.composeTicketSvg(body3.order, { timezone: TIMEZONE, copies: 2, copyRoles: ["kitchen", "register"], change: body3.change, revision: body3.revision })).lines.map((l) => l.text);
+  check("its register copy says 取消 九折 10% off", offText.includes("取消 九折 10% off"), offText.join(" | ").slice(-200));
+  await fetchBody(m, t3!);
+  await confirm(m, t3!);
+
+  // History says which edits were about 九折.
+  const view = (await m.repo.listOrderRevisions(TENANT, id))!;
+  const moves = view.edits.map((e) => (e as unknown as { discount?: { beforeCents: number; afterCents: number } | null }).discount ?? null);
+  check(
+    "History: the off edit and the on edit carry the discount, the dish edit does not (newest first)",
+    moves.length === 3 && moves[0]?.afterCents === 0 && (moves[0]?.beforeCents ?? 0) > 0 && moves[1] === null && moves[2]?.beforeCents === 0 && (moves[2]?.afterCents ?? 0) > 0,
+    JSON.stringify(moves),
+  );
+
+  const nothing = await edit(m, id, 3, loaded(after3));
+  check("the same lines and no flag again is no change", nothing.status === 422 && nothing.body.code === "no_changes");
+}
+
 async function main(): Promise<void> {
   const dataDir = await mkdtemp(join(tmpdir(), "nmc-edit-test-"));
   const { default: EmbeddedPostgres } = await import("embedded-postgres");
@@ -665,6 +770,7 @@ async function main(): Promise<void> {
     await s10_cases(m);
     await s11_failure(m);
     await s12_revisions(m);
+    await s13_discount(m);
   } finally {
     await pool.closeOrdersPool();
     console.log("\nstopping postgres…");

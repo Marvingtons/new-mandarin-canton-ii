@@ -10,6 +10,7 @@ import RevisionPanel from "@/components/kitchen/RevisionPanel";
 import Icon from "@/components/kitchen/Icon";
 import { useKT } from "@/components/kitchen/KitchenI18n";
 import Button from "@/components/kitchen/ui/Button";
+import { discountCentsOf } from "@/lib/orders/discount";
 import { ChannelBadge, PrintedOnBadge, StationBadge, StatusPill } from "@/components/kitchen/ui/Badges";
 import { laneOf, printedOn } from "@/lib/kitchen/lane";
 import ui from "@/components/kitchen/ui/ui.module.css";
@@ -127,6 +128,11 @@ function OrderCard({
             <ChannelBadge channel={order.channel} />
             <PrintedOnBadge station={printedOn(order)} />
             <StatusPill status={order.status} />
+            {discountCentsOf(order.totals) > 0 && (
+              <span data-discount-chip className={`${ui.pill} bg-staff-sunken text-staff-ink`}>
+                {t("board.discountChip")}
+              </span>
+            )}
             {fresh && (
               <span className={`${ui.pill} bg-staff-gold-light text-staff-ink`}>
                 <Icon name="bell" size={16} />

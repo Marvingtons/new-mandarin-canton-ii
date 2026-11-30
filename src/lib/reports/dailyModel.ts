@@ -24,6 +24,7 @@ import { comboCategories } from "@/data/combo-items";
 import { CUSTOM_ITEM_ID, SURCHARGE_MODIFIER_ID } from "@/lib/kitchen/customCharge";
 import { dishKey } from "@/lib/menu/dishKey";
 import { TRAY_SIZE_IDS } from "@/lib/menu/types";
+import { discountCentsOf } from "@/lib/orders/discount";
 import type { OrderChannel, OrderLine, OrderStatus, OrderTotals } from "@/lib/orders/types";
 
 /* ------------------------------------------------------------ definitions -- */
@@ -89,6 +90,14 @@ export interface Bucket {
   subtotalCents: number;
   /** 加價: custom lines plus dish surcharges, lifted out of the subtotal. */
   chargesCents: number;
+  /**
+   * 折扣: 九折 (and any later preset) taken off, as a POSITIVE number. The
+   * stored subtotal is pre-discount, so Subtotal + Charges - Discounts + Tax
+   * = TOTAL. 0 on every day before discounts existed.
+   */
+  discountCents: number;
+  /** Orders (not add-ons) that carried a discount: the ORDERS footnote 九折 ×N. */
+  discountCount: number;
   taxCents: number;
   /** Dormant (always 0 today). Printed only if a day ever has one, so the column still adds up. */
   tipCents: number;
@@ -171,13 +180,24 @@ export interface ReportOrderRow {
 /* ---------------------------------------------------------------- helpers -- */
 
 export function emptyBucket(): Bucket {
-  return { count: 0, subtotalCents: 0, chargesCents: 0, taxCents: 0, tipCents: 0, totalCents: 0 };
+  return {
+    count: 0,
+    subtotalCents: 0,
+    chargesCents: 0,
+    discountCents: 0,
+    discountCount: 0,
+    taxCents: 0,
+    tipCents: 0,
+    totalCents: 0,
+  };
 }
 
 function addInto(into: Bucket, from: Bucket): void {
   into.count += from.count;
   into.subtotalCents += from.subtotalCents;
   into.chargesCents += from.chargesCents;
+  into.discountCents += from.discountCents;
+  into.discountCount += from.discountCount;
   into.taxCents += from.taxCents;
   into.tipCents += from.tipCents;
   into.totalCents += from.totalCents;
@@ -205,10 +225,13 @@ export function lineChargeCents(line: OrderLine): number {
 /** One order as a bucket. Tax and total are the stored values, never recomputed. */
 export function orderBucket(row: ReportOrderRow): Bucket {
   const charges = row.items.reduce((n, l) => n + lineChargeCents(l), 0);
+  const discount = discountCentsOf(row.totals);
   return {
     count: row.isAddon ? 0 : 1,
     subtotalCents: cents(row.totals.subtotalCents) - charges,
     chargesCents: charges,
+    discountCents: discount,
+    discountCount: discount > 0 && !row.isAddon ? 1 : 0,
     taxCents: cents(row.totals.taxCents),
     tipCents: cents(row.totals.tipCents),
     totalCents: cents(row.totals.totalCents),
@@ -235,14 +258,20 @@ export function reportCode(report: Omit<DailyReport, "code">): string {
   // A scoped report is a different report: its scope is part of the code. All
   // adds nothing, so a day's All code is the same as before scopes existed.
   const scoped = report.scope && report.scope !== "all" ? [report.scope] : [];
+  // 折扣 joins a bucket's numbers only when a day has one, so a day without
+  // a discount keeps the code it had before discounts existed.
+  const coded = (x: Bucket) => {
+    const { discountCents, discountCount, ...rest } = x;
+    return discountCents === 0 && discountCount === 0 ? rest : x;
+  };
   const canonical = JSON.stringify([
     ...scoped,
     report.tenantId,
     report.businessDate,
-    REPORT_CHANNELS.map((c) => report.channels[c]),
-    REPORT_COLUMNS.map((c) => report.columns[c]),
-    report.cancelled,
-    report.unprinted,
+    REPORT_CHANNELS.map((c) => coded(report.channels[c])),
+    REPORT_COLUMNS.map((c) => coded(report.columns[c])),
+    coded(report.cancelled),
+    coded(report.unprinted),
     report.trays,
     report.top.map((t) => [t.itemId, t.quantity, t.salesCents]),
     report.hours,
@@ -553,7 +582,9 @@ export function isReportDate(value: unknown): value is string {
  */
 export function reportProblems(r: DailyReport): string[] {
   const problems: string[] = [];
-  const keys: (keyof Bucket)[] = ["count", "subtotalCents", "chargesCents", "taxCents", "tipCents", "totalCents"];
+  const keys: (keyof Bucket)[] = [
+    "count", "subtotalCents", "chargesCents", "discountCents", "discountCount", "taxCents", "tipCents", "totalCents",
+  ];
 
   for (const k of keys) {
     const sum = r.columns.online[k] + r.columns.store[k];
@@ -563,9 +594,9 @@ export function reportProblems(r: DailyReport): string[] {
   }
   for (const col of REPORT_COLUMNS) {
     const b = r.columns[col];
-    const parts = b.subtotalCents + b.chargesCents + b.taxCents + b.tipCents;
+    const parts = b.subtotalCents + b.chargesCents - b.discountCents + b.taxCents + b.tipCents;
     if (parts !== b.totalCents) {
-      problems.push(`${col}: subtotal + charges + tax + tip = ${parts}, stored total ${b.totalCents}`);
+      problems.push(`${col}: subtotal + charges - discounts + tax + tip = ${parts}, stored total ${b.totalCents}`);
     }
   }
   const hourCount = r.hours.reduce((n, h) => n + h.count, 0);

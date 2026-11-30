@@ -8,7 +8,7 @@ import { JOB_BUDGET_BYTES, jobBytesFor, planSegments } from "@/lib/ticket/segmen
 import { encodeStarPrntCopies, maxStarPrntRows } from "@/lib/ticket/starprnt";
 import { BLACK, Canvas, MIN_RULE_PX, WHITE } from "@/lib/ticket/layout";
 import type { PlacedLine } from "@/lib/ticket/layout";
-import { copyProfile } from "@/lib/ticket/copies";
+import { copyProfile, defaultCopyRoles } from "@/lib/ticket/copies";
 import type { TicketCopyProfile, TicketCopyRole } from "@/lib/ticket/copies";
 import { TICKET_LABELS as L } from "@/lib/ticket/glyphs";
 import { formatPickupTime } from "@/lib/orders/businessDate";
@@ -18,7 +18,8 @@ import { stationForChannel } from "@/config/stations";
 import { isPreparationModifierId } from "@/lib/menu/preparation";
 import { splitBeverages } from "@/lib/menu/beverages";
 import type { Order, OrderLine } from "@/lib/orders/types";
-import type { ChangedLine, OrderChangeTicket } from "@/lib/orders/revisionDiff";
+import { isDiscountOnlyChange, type ChangedLine, type OrderChangeTicket } from "@/lib/orders/revisionDiff";
+import { discountCentsOf, discountLineLabel } from "@/lib/orders/discount";
 import { SURCHARGE_MODIFIER_ID } from "@/lib/kitchen/customCharge";
 
 /**
@@ -236,6 +237,8 @@ function normalizeOrder(order: Order): Order {
       taxCents: asCents(totals.taxCents),
       tipCents: asCents(totals.tipCents),
       totalCents: asCents(totals.totalCents),
+      // 九折: absent on every order without one; 0 then, and no line prints.
+      discountCents: discountCentsOf(order.totals),
     },
   } as Order;
 }
@@ -545,7 +548,29 @@ export interface TicketMoney {
   /** Line totals as printed, in order. Empty when the copy shows no prices. */
   lineCents: number[];
   /** The totals block as printed, or null when the copy omits it. */
-  totals: { subtotal: number; tax: number; tip: number; total: number } | null;
+  totals: { subtotal: number; discount: number; tax: number; tip: number; total: number } | null;
+}
+
+/**
+ * The copies a job really prints. Normally exactly what was configured; a 改單
+ * change ticket that only turns 九折 on or off is MONEY ONLY, so its kitchen
+ * copy is dropped and the register copy prints alone (kitchen copies carry no
+ * money, 2026-11-20). Applied at both entry points; idempotent.
+ */
+export function effectiveCopyPlan(options: RenderTicketOptions): RenderTicketOptions {
+  if (!isDiscountOnlyChange(options.change)) return options;
+  const copies = Math.max(1, options.copies ?? 1);
+  const plan = (options.copyRoles && options.copyRoles.length === copies
+    ? options.copyRoles
+    : defaultCopyRoles(copies)
+  ).filter((r) => r !== "kitchen");
+  const roles: TicketCopyRole[] = plan.length > 0 ? plan.map((r) => (r === "all" ? "register" : r)) : ["register"];
+  if (roles.length === copies) return options;
+  // A caller asking for one copy by index (the board's ticket view) gets the
+  // register copy whichever it asked for: there is no kitchen copy to show.
+  const copyIndex =
+    options.copyIndex === undefined ? undefined : Math.min(options.copyIndex, roles.length - 1);
+  return { ...options, copies: roles.length, copyRoles: roles, copyIndex };
 }
 
 /** The takeout order number: bold, but a clear step under the phone. */
@@ -591,6 +616,7 @@ export async function composeTicketSvg(
   // Every field the layout reads is made well-formed HERE, once, before any
   // measurement runs. Nothing below this line may assume a typed order.
   const order = normalizeOrder(raw);
+  options = effectiveCopyPlan(options);
 
   const [fonts, metrics] = await Promise.all([
     loadTicketFonts(),
@@ -839,6 +865,21 @@ export async function composeTicketSvg(
      new total and what it was. The kitchen copy carries none (copies.ts). */
   if (change && profile.priceBlock) {
     c.rule();
+    /* 九折 on or off in this edit: money, so only here, on the copy that
+       shows money. "九折 10% off  -$4.20" when added; struck through as
+       "取消 九折 10% off  +$4.20" when removed. */
+    if (change.discount) {
+      const d = change.discount;
+      const on = d.afterCents > 0;
+      const label = on ? d.label : `${L.discountRemoved} ${d.label}`;
+      const amount = on ? formatCents(-d.afterCents) : formatCents(d.beforeCents);
+      const dTop = c.height;
+      c.text(label, { size: 26, weight: 700 });
+      c.place(0, dTop, CONTENT_WIDTH, (v) => {
+        v.text(amount, { size: 26, weight: 700, align: "right" });
+      });
+      c.space(8);
+    }
     const top = c.height;
     c.text(`${L.newTotal} NEW TOTAL`, { size: 36, weight: 700 });
     c.place(0, top, CONTENT_WIDTH, (v) => {
@@ -871,6 +912,10 @@ export async function composeTicketSvg(
     };
 
     money(`${L.subtotal} SUBTOTAL`, order.totals.subtotalCents, 22, 400, 0);
+    /* 九折: one line between the subtotal and the tax, which is on the
+       discounted amount (lib/orders/discount.ts). */
+    const discount = discountCentsOf(order.totals);
+    if (discount > 0) money(discountLineLabel(order.totals), -discount, 22, 400, 2);
     money(`${L.tax} TAX`, order.totals.taxCents, 22, 400, 2);
     if (order.totals.tipCents > 0) {
       money(`${L.tip} TIP`, order.totals.tipCents, 22, 400, 2);
@@ -890,6 +935,7 @@ export async function composeTicketSvg(
       totals: profile.priceBlock && !change
         ? {
             subtotal: order.totals.subtotalCents,
+            discount: discountCentsOf(order.totals),
             tax: order.totals.taxCents,
             tip: order.totals.tipCents,
             total: order.totals.totalCents,
@@ -1180,6 +1226,8 @@ export async function renderTicketJob(
   const format = job.format ?? "starprnt";
   const maxHeight = job.maxHeight ?? null;
   const segment = job.segment ?? 0;
+  // A 九折-only change ticket prints its register copy alone.
+  options = effectiveCopyPlan(options);
 
   // SEPARATE TICKETS, NOT ONE TALL ONE. On the starprnt path each copy is its own
   // raster with its own full cut after it, so the copies drop as separate
