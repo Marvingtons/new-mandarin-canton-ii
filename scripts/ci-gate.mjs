@@ -23,11 +23,11 @@ const steps = [
 ];
 
 /**
- * Three lanes. Two checks wait out real printer windows for five minutes each;
+ * Four lanes. Two checks wait out real printer windows for five minutes each;
  * one after the other they would near the build's 20-minute limit. The pool
  * rerun repeats scripts from the first lane, so it gets its own ports.
  */
-const APART = { "verify:print-pool-regression": { VERIFY_PORT_OFFSET: "200" }, "verify:printer-pool": {} };
+const APART = { "verify:print-recurrence": {}, "verify:print-pool-regression": { VERIFY_PORT_OFFSET: "200" }, "verify:printer-pool": {} };
 const live = new Set();
 const started = Date.now();
 
