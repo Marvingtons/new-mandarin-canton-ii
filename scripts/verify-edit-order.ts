@@ -665,7 +665,17 @@ async function s13_discount(m: Mods): Promise<void> {
   await fetchBody(m, t2!);
   await confirm(m, t2!);
 
-  const off = await edit(m, id, 2, loaded(after2));
+  // A tablet still on the page from before 九折 sends no flag at all: that
+  // must KEEP the discount. Only an explicit null takes it off.
+  const stale = await edit(m, id, 2, loaded(after2), { dryRun: true });
+  check("no flag at all (an old tablet): nothing changed, the discount stays", stale.body.noChanges === true && stale.body.totals?.totalCents === after2.totals.totalCents, JSON.stringify(stale.body.totals));
+  const staleDish = await edit(m, id, 2, [...loaded(after2), line(m, "egg-rolls")], { dryRun: true });
+  const staleTotals = staleDish.body.totals as unknown as { subtotalCents: number; discountCents?: number } | undefined;
+  check("an old tablet adding a dish keeps 九折, on the new subtotal", !!staleTotals && staleTotals.discountCents === halfUp(staleTotals.subtotalCents, 1000), JSON.stringify(staleTotals));
+  const badOff = await edit(m, id, 2, loaded(after2), { discount: "", dryRun: true });
+  check("only null means off: an empty string is a 400", badOff.status === 400);
+
+  const off = await edit(m, id, 2, loaded(after2), { discount: null });
   const offTicket = off.body.changeTicket as unknown as { discount?: { afterCents: number; beforeCents: number } } | null;
   check(
     "turning 九折 off alone is an edit too",
@@ -680,6 +690,15 @@ async function s13_discount(m: Mods): Promise<void> {
   check("its register copy says 取消 九折 10% off", offText.includes("取消 九折 10% off"), offText.join(" | ").slice(-200));
   await fetchBody(m, t3!);
   await confirm(m, t3!);
+
+  // History says which edits were about 九折.
+  const view = (await m.repo.listOrderRevisions(TENANT, id))!;
+  const moves = view.edits.map((e) => (e as unknown as { discount?: { beforeCents: number; afterCents: number } | null }).discount ?? null);
+  check(
+    "History: the off edit and the on edit carry the discount, the dish edit does not (newest first)",
+    moves.length === 3 && moves[0]?.afterCents === 0 && (moves[0]?.beforeCents ?? 0) > 0 && moves[1] === null && moves[2]?.beforeCents === 0 && (moves[2]?.afterCents ?? 0) > 0,
+    JSON.stringify(moves),
+  );
 
   const nothing = await edit(m, id, 3, loaded(after3));
   check("the same lines and no flag again is no change", nothing.status === 422 && nothing.body.code === "no_changes");

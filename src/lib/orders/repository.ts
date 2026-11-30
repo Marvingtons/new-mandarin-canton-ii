@@ -3,7 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { PoolClient, QueryResultRow } from "pg";
 import { ordersPool, withTransaction } from "@/lib/db/postgres";
-import { discountChange } from "@/lib/orders/discount";
+import { discountChange, type DiscountChange } from "@/lib/orders/discount";
 import { checkOrderRead, checkVersionRead, noteOrderWrite } from "@/lib/db/staleReadTripwire";
 import {
   formatOrderNumber,
@@ -3020,6 +3020,8 @@ export interface OrderRevisionEntry {
   diff: OrderLinesDiff;
   totalBeforeCents: number;
   totalAfterCents: number;
+  /** 九折 turned on or off by this edit; null when it did not move. */
+  discount: DiscountChange | null;
 }
 
 export interface OrderRevisionsView {
@@ -3052,16 +3054,16 @@ export async function listOrderRevisions(
       order by revision asc`,
     [tenantId, orderId],
   );
+  const totalsAfter = (i: number): OrderTotals =>
+    i + 1 < rows.length ? (rows[i + 1].totals as OrderTotals) : order.totals;
   const edits: OrderRevisionEntry[] = rows.map((r, i) => ({
     revision: Number(r.revision) + 1,
     savedAt: (r.created_at as Date).toISOString(),
     actor: String(r.actor),
     diff: r.diff as OrderLinesDiff,
     totalBeforeCents: (r.totals as OrderTotals).totalCents,
-    totalAfterCents:
-      i + 1 < rows.length
-        ? (rows[i + 1].totals as OrderTotals).totalCents
-        : order.totals.totalCents,
+    totalAfterCents: totalsAfter(i).totalCents,
+    discount: discountChange(r.totals as OrderTotals, totalsAfter(i)),
   }));
   const { rows: tickets } = await ordersPool().query(
     `select id, from_revision, to_revision, created_at, printed_at, failed_at

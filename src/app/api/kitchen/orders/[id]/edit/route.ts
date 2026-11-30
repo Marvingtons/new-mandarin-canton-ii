@@ -11,7 +11,7 @@ import { staffLunchAllowed } from "@/lib/orders/compose";
 import { priceEdit } from "@/lib/orders/editPricing";
 import { getOrderById, saveOrderEdit } from "@/lib/orders/repository";
 import { OrderEditRequestSchema, type OrderEditRequest } from "@/lib/orders/requestSchema";
-import { discountChange } from "@/lib/orders/discount";
+import { discountChange, discountIdOf } from "@/lib/orders/discount";
 import { diffOrderLines, isEmptyDiff } from "@/lib/orders/revisionDiff";
 import { isEditable, type Order } from "@/lib/orders/types";
 
@@ -141,7 +141,8 @@ export async function POST(
       override: body.lunchOverride === true,
       bypass: isGateBypassRequest(request),
     }),
-    discount: body.discount ?? null,
+    // Absent = keep the order's own; null = off (requestSchema.ts).
+    discount: body.discount === undefined ? discountIdOf(order.totals) : body.discount,
   });
   if (!priced.ok) {
     return refuse(priced.reason === "item_unavailable" ? "item_unavailable" : "rejected", priced.error);

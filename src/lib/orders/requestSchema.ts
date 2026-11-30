@@ -136,10 +136,11 @@ export const OrderEditRequestSchema = z.strictObject({
   lines: z.array(StaffLineSchema).max(60),
   lunchOverride: z.boolean().optional(),
   /**
-   * 九折: the edited order's discount preset; absent = none. Editable like a
-   * line: an order loaded with it and saved without it loses it.
+   * 九折: a preset turns it on, null turns it off, ABSENT keeps what the order
+   * has. Absent must not mean off: a tablet still on a page from before
+   * discounts never sends it, and would raise the customer's total.
    */
-  discount: z.enum(DISCOUNT_IDS).optional(),
+  discount: z.enum(DISCOUNT_IDS).nullable().optional(),
   /** A COMPLETED order prints a change ticket only when staff ask. */
   printChange: z.boolean().optional(),
   /** Price and diff it, write nothing: the confirm sheet. */

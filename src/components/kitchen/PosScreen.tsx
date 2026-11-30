@@ -1043,7 +1043,8 @@ export default function PosScreen({
         editToken: token,
         lines: requestLines(lines, true),
         ...(lunchOverride && hasLunchLine && !lunchNow ? { lunchOverride: true } : {}),
-        ...(discountOn ? { discount: POS_DISCOUNT_ID } : {}),
+        // Always said: leaving it out means "keep", and null is how it comes off.
+        discount: discountOn ? POS_DISCOUNT_ID : null,
         ...(editDone && printChange ? { printChange: true } : {}),
         ...(dryRun ? { dryRun: true } : {}),
       }),

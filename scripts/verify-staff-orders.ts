@@ -373,6 +373,13 @@ async function s1_pricing(m: Mods): Promise<void> {
       dOrder?.totals.totalCents === dSub - dOff + halfUp(dSub - dOff, 875),
     JSON.stringify(dOrder?.totals),
   );
+  {
+    const { CSV_HEADER, csvRow } = await import("../src/lib/orders/history");
+    // Split on commas outside quotes.
+    const cells = csvRow(dOrder!, TIMEZONE).match(/("([^"]|"")*"|[^,]*)(,|$)/g)!.map((c) => c.replace(/,$/, ""));
+    const col = (n: string) => Number(cells[(CSV_HEADER as readonly string[]).indexOf(n)]?.replace(/[$"]/g, ""));
+    check("CSV: the discount is its own column, and subtotal - discount + tax = total", col("discount") === dOff / 100 && Math.round((col("subtotal") - col("discount") + col("tax")) * 100) === Math.round(col("total") * 100), cells.join("|"));
+  }
   const dKitchen = await m.render.composeTicketSvg(dOrder!, { ...copies, copyIndex: 0 });
   const dRegister = await m.render.composeTicketSvg(dOrder!, { ...copies, copyIndex: 1 });
   const dRegText = dRegister.lines.map((l) => l.text);
@@ -680,14 +687,14 @@ async function s4_history(m: Mods): Promise<void> {
 
   const all = await csv(range);
   check("CSV is text/csv", all.status === 200 && (all.type ?? "").startsWith("text/csv"), `${all.status} ${all.type}`);
-  check("CSV header", all.header === "order_number,business_date,created_at,customer,phone,channel,items,subtotal,tax,total,status,station,cancelled_by");
+  check("CSV header", all.header === "order_number,business_date,created_at,customer,phone,channel,items,subtotal,tax,total,status,station,cancelled_by,discount");
   const csvNumbers = all.rows.map((r) => `${r.split(",")[1]}/${r.split(",")[0]}`);
   const listNumbers = listed.map((o) => `${o.businessDate}/${o.orderNumber}`);
   check("CSV rows are the listed rows, in the same order", JSON.stringify(csvNumbers) === JSON.stringify(listNumbers), `${csvNumbers.length} vs ${listNumbers.length}`);
   const csvTotal = all.rows.reduce((n, r) => {
     const cols = r.split(",");
-    // From the end: total, status, station, cancelled_by.
-    return cols[cols.length - 3] === "CANCELLED" ? n : n + Math.round(Number(cols[cols.length - 4]) * 100);
+    // From the end: total, status, station, cancelled_by, discount.
+    return cols[cols.length - 4] === "CANCELLED" ? n : n + Math.round(Number(cols[cols.length - 5]) * 100);
   }, 0);
   check("CSV totals (excluding cancelled) equal the summary", csvTotal === p1.summary.salesCents, `${csvTotal} vs ${p1.summary.salesCents}`);
 
@@ -699,7 +706,7 @@ async function s4_history(m: Mods): Promise<void> {
   check("filtered CSV has the same rows", fc.rows.length === f.total);
   check(
     "filtered CSV total equals filtered summary",
-    fc.rows.reduce((n, r) => n + Math.round(Number(r.split(",").at(-4)) * 100), 0) === f.summary.salesCents,
+    fc.rows.reduce((n, r) => n + Math.round(Number(r.split(",").at(-5)) * 100), 0) === f.summary.salesCents,
   );
 
   const byPhone = await history("from=2026-09-01&to=2026-09-03&q=555-8877");
@@ -978,7 +985,7 @@ async function s11_cancelPin(m: Mods): Promise<void> {
   const listed = ((await history.json()) as { orders: { id: number; cancelledBy?: string | null }[] }).orders.find((o) => o.id === id);
   check("History shows who cancelled it", listed?.cancelledBy === "manager-pin", JSON.stringify(listed?.cancelledBy));
   const csv = await (await m.historyCsv.GET(kitchenRequest(`/api/kitchen/history/csv?from=${cancelled!.businessDate}&to=${cancelled!.businessDate}`))).text();
-  check("the CSV carries cancelled_by", csv.split(/\r?\n/)[0].endsWith(",cancelled_by") && csv.includes("manager-pin"));
+  check("the CSV carries cancelled_by", csv.split(/\r?\n/)[0].endsWith(",cancelled_by,discount") && csv.includes("manager-pin"));
 
   const undo = await act(id, "undo");
   const undone = await m.repo.getOrderById(TENANT, id);

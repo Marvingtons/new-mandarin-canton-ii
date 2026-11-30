@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { formatCents } from "@/lib/money";
 import { formatPickupTime } from "@/lib/orders/businessDate";
 import type { OrderLine, OrderTotals } from "@/lib/orders/types";
+import type { DiscountChange } from "@/lib/orders/discount";
 import type { OrderLinesDiff } from "@/lib/orders/revisionDiff";
 import Icon from "@/components/kitchen/Icon";
 import { useKT } from "@/components/kitchen/KitchenI18n";
@@ -18,7 +19,7 @@ import EditDiffList from "@/components/kitchen/EditDiffList";
 
 interface RevisionsView {
   ok: boolean;
-  edits: { revision: number; savedAt: string; diff: OrderLinesDiff; totalBeforeCents: number; totalAfterCents: number }[];
+  edits: { revision: number; savedAt: string; diff: OrderLinesDiff; totalBeforeCents: number; totalAfterCents: number; discount?: DiscountChange | null }[];
   original: { items: OrderLine[]; totals: OrderTotals; placedAt: string };
 }
 
@@ -81,6 +82,13 @@ export default function RevisionPanel({
                   })}
                 </span>
               </div>
+              {edit.discount && (
+                <p data-revision-discount className="text-staff-body font-semibold">
+                  {edit.discount.afterCents > 0
+                    ? `${t("edit.discountOn")} ${formatCents(-edit.discount.afterCents)}`
+                    : `${t("edit.discountOff")} ${formatCents(edit.discount.beforeCents)}`}
+                </p>
+              )}
               <EditDiffList diff={edit.diff} compact />
             </div>
           ))}

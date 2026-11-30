@@ -121,5 +121,22 @@ test("九折 toggles the totals, and the register copy prints the line", async (
   await page.goto("/kitchen");
   await expect(page.locator("[data-discount-chip]").first()).toBeVisible();
 
+  // 改單 loads the toggle on; turning it off must say so (null), because a
+  // request without the flag keeps the discount.
+  await page.goto(`/kitchen/pos?edit=${body.order.id}`);
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(total).toHaveText("$16.58");
+  await toggle.click();
+  await expect(total).toHaveText("$18.43");
+  const dryRun = page.waitForRequest((r) => r.url().endsWith(`/orders/${body.order.id}/edit`));
+  await page.locator('[data-action="print"]').click();
+  expect((await dryRun).postDataJSON()).toHaveProperty("discount", null);
+  await expect(page.locator("[data-edit-discount]")).toContainText("$1.70");
+  await page.locator('[data-action="confirm-edit"]').click();
+  await expect(page).toHaveURL(/\/kitchen$/);
+  await page.goto(`/kitchen/pos?edit=${body.order.id}`);
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(total).toHaveText("$18.43");
+
   await context.close();
 });
