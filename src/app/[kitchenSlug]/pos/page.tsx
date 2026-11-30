@@ -3,6 +3,8 @@ import { publicTenant } from "@/config/tenant.server";
 import { staffCatalogMenu } from "@/lib/menu/catalog";
 import { KitchenFrame, kitchenGuard, kitchenMetadata } from "@/components/kitchen/KitchenGuard";
 import PosScreen from "@/components/kitchen/PosScreen";
+import { EditPinGate } from "@/components/kitchen/EditPinPrompt";
+import { editApprovalFromCookies } from "@/lib/auth/editApproval";
 import { isOrdersDbConfigured } from "@/lib/db/postgres";
 import { getOrderById } from "@/lib/orders/repository";
 import { isEditable, type Order } from "@/lib/orders/types";
@@ -17,7 +19,9 @@ import { isEditable, type Order } from "@/lib/orders/types";
  * `?edit=<id>` opens it in 改單 EDIT MODE on that order (docs/edit-order.md):
  * the order is read here, on the server, so the ticket is already filled on
  * the first paint. An order that cannot be edited (cancelled, done more than
- * 30 minutes, gone) opens the POS empty with a notice instead.
+ * 30 minutes, gone) opens the POS empty with a notice instead. One the
+ * manager PIN has not opened, at the revision it is at now, opens the PIN
+ * prompt and none of the order.
  */
 export const dynamic = "force-dynamic";
 
@@ -54,6 +58,13 @@ export default async function KitchenPosPage({
     const order = isOrdersDbConfigured() ? await getOrderById(tenant.tenantId, editId) : null;
     if (order && editableNow(order)) editOrder = order;
     else editRefused = true;
+  }
+  if (editOrder && (await editApprovalFromCookies(editOrder.id)) !== editOrder.revision) {
+    return (
+      <KitchenFrame lang={guard.lang} basePath={guard.basePath} active="pos">
+        <EditPinGate order={{ id: editOrder.id, orderNumber: editOrder.orderNumber }} />
+      </KitchenFrame>
+    );
   }
   return (
     <KitchenFrame lang={guard.lang} basePath={guard.basePath} active="pos">

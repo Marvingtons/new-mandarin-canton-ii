@@ -8,7 +8,7 @@ import { kitchenSessionKey, kitchenSessionKeyFromCookies } from "@/lib/auth/kitc
 /**
  * HISTORY UNLOCK: a short-lived, signed, httpOnly cookie.
  *
- * Taking, printing and editing orders need only the board session. The
+ * Taking and printing orders need only the board session. The
  * History tab and its APIs (/api/kitchen/history, its CSV, and an order's 改單
  * revisions) need the manager PIN too. A right PIN at POST
  * /api/kitchen/manager sets this cookie; every History request that passes
@@ -51,7 +51,7 @@ function sign(key: string, expiresAt: number, sessionKey: string): string {
   return createHmac("sha256", key).update(`manager.${expiresAt}.${sessionKey}`).digest("hex");
 }
 
-function safeEqual(a: string, b: string): boolean {
+export function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
   const bb = Buffer.from(b);
   if (ab.length !== bb.length) {
@@ -59,6 +59,12 @@ function safeEqual(a: string, b: string): boolean {
     return false;
   }
   return timingSafeEqual(ab, bb);
+}
+
+/** Sign another kind of manager approval with the same key; null when nothing is configured. */
+export function signManager(message: string): string | null {
+  const key = signingKey();
+  return key && createHmac("sha256", key).update(message).digest("hex");
 }
 
 /** A fresh unlock for this board session, or null when no PIN/password is configured. */
@@ -91,14 +97,14 @@ export function verifyManagerUnlock(
   return safeEqual(token.slice(dot + 1), sign(key, expiresAt, sessionKey)) ? expiresAt : null;
 }
 
-function cookieFromRequest(request: Request): string | undefined {
+export function cookieFromRequest(request: Request, cookie = MANAGER_COOKIE): string | undefined {
   const header = request.headers.get("cookie");
   if (!header) return undefined;
   for (const part of header.split(";")) {
     const [name, ...rest] = part.trim().split("=");
     // Digits, a dot and hex: never percent-encoded, so never decoded (a
     // malformed escape would throw).
-    if (name === MANAGER_COOKIE) return rest.join("=");
+    if (name === cookie) return rest.join("=");
   }
   return undefined;
 }

@@ -406,6 +406,7 @@ async function slowConfirmChange(h: Handlers, repo: Repo, businessDate: string):
     items: [...order.items, { ...order.items[0], itemId: "egg-rolls", nameEn: "Egg Rolls", nameZh: "春卷", quantity: 1, unitCents: 350, lineCents: 350 }],
     totals: { subtotalCents: 4850, taxCents: 424, tipCents: 0, totalCents: 5274 },
     actor: "kitchen",
+    approvedBy: "manager-pin",
     printChange: false,
     staffNoteLine: null,
   });

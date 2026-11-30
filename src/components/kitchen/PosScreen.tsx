@@ -16,6 +16,7 @@ import { menuNumber } from "@/data/menu-presentation";
 import type { Order, OrderChannel, OrderLine, StaffChannel } from "@/lib/orders/types";
 import { usePathname, useRouter } from "next/navigation";
 import { diffOrderLines, isEmptyDiff, type OrderLinesDiff } from "@/lib/orders/revisionDiff";
+import EditPinPrompt from "@/components/kitchen/EditPinPrompt";
 import EditConfirmSheet, { type EditPreview } from "@/components/kitchen/EditConfirmSheet";
 import type { Station } from "@/config/stations";
 import { categoryLook, tintStyle, type CategoryTint } from "@/lib/kitchen/posCategories";
@@ -1022,6 +1023,8 @@ export default function PosScreen({
   const [editError, setEditError] = useState<string | null>(null);
   const [editConflict, setEditConflict] = useState(false);
   const [printChange, setPrintChange] = useState(false);
+  /** The PIN approval ran out mid-edit: ask in place, then go on with this step. */
+  const [pinAsk, setPinAsk] = useState<"preview" | "save" | null>(null);
   const editDone = editing?.status === "COMPLETED";
 
   function editErrorText(code: string | undefined, detail?: string): string {
@@ -1067,11 +1070,19 @@ export default function PosScreen({
     if (!canSubmit || !editing) return;
     // One token per confirm sheet: a double tap on its Save is one edit.
     const token = newKey();
+    setConfirmEdit({ preview: null, token });
+    await previewEdit(token);
+  }
+
+  async function previewEdit(token: string) {
     setEditError(null);
     setEditConflict(false);
-    setConfirmEdit({ preview: null, token });
     try {
       const data = await postEdit(token, true);
+      if (data?.code === "pin_required") {
+        setPinAsk("preview");
+        return;
+      }
       if (!data?.ok || !data.diff || !data.totals || !data.oldTotals || !data.print) {
         setEditError(editErrorText(data?.code, data?.error));
         setEditConflict(data?.code === "conflict");
@@ -1098,6 +1109,10 @@ export default function PosScreen({
     setEditError(null);
     try {
       const data = await postEdit(confirmEdit.token, false);
+      if (data?.code === "pin_required") {
+        setPinAsk("save");
+        return;
+      }
       if (!data?.ok) {
         setEditError(editErrorText(data?.code, data?.error));
         setEditConflict(data?.code === "conflict");
@@ -1114,7 +1129,13 @@ export default function PosScreen({
     }
   }
 
-  function cancelEditing() {
+  async function cancelEditing() {
+    // Drop the PIN's approval first, so it cannot outlive the edit it was for.
+    await fetch(`/api/kitchen/orders/${editing?.id}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "end_edit" }),
+    }).catch(() => {});
     router.push(boardPath);
   }
 
@@ -1359,7 +1380,7 @@ export default function PosScreen({
             </span>
             <span className={s.en}>{t("edit.titleEn")}</span>
           </span>
-          <button type="button" data-action="cancel-edit" onClick={cancelEditing} className={`${btn("secondary")} ${s.editCancel}`}>
+          <button type="button" data-action="cancel-edit" onClick={() => void cancelEditing()} className={`${btn("secondary")} ${s.editCancel}`}>
             <span lang="zh-Hant" className={s.zh}>
               {t("edit.cancelZh")}
             </span>
@@ -1869,6 +1890,20 @@ export default function PosScreen({
             else void saveEdit();
           }}
           onClose={() => setConfirmEdit(null)}
+        />
+      )}
+      {pinAsk && confirmEdit && editing && (
+        <EditPinPrompt
+          order={editing}
+          onApproved={() => {
+            setPinAsk(null);
+            if (pinAsk === "save") void saveEdit();
+            else void previewEdit(confirmEdit.token);
+          }}
+          onClose={() => {
+            setPinAsk(null);
+            if (pinAsk === "preview") setConfirmEdit(null);
+          }}
         />
       )}
 

@@ -1,5 +1,7 @@
 import { publicTenant } from "@/config/tenant.server";
 import { kitchenSessionKey } from "@/lib/auth/kitchenSession";
+import { editApprovalFromRequest } from "@/lib/auth/editApproval";
+import { CANCEL_PIN_ACTOR } from "@/lib/auth/managerPin";
 import { isOrdersDbConfigured } from "@/lib/db/postgres";
 import { checkRateLimit, rateLimitResponse } from "@/lib/http/rateLimit";
 import { previewOrderingBlocked } from "@/lib/http/deployHost";
@@ -26,6 +28,10 @@ import { isEditable, type Order } from "@/lib/orders/types";
  * (repository saveOrderEdit). `dryRun` does everything but the write: the
  * confirm sheet shows the server's own diff and totals.
  *
+ * MANAGER PIN: every request, dry runs included, needs the approval cookie
+ * that the PIN earned for THIS order (lib/auth/editApproval.ts). Without it:
+ * 403 pin_required, before anything is read or written.
+ *
  * Answers: 200 { ok, revision, diff, totals, oldTotals, print, changeTicket,
  * replaced, duplicate }, or { ok: false, code } with 409 conflict /
  * change_printing / not_editable, 422 no_changes / empty, 400 for a request or
@@ -37,6 +43,7 @@ export const runtime = "nodejs";
 
 type EditError =
   | "unauthorized"
+  | "pin_required"
   | "bad_request"
   | "not_found"
   | "not_editable"
@@ -50,6 +57,7 @@ type EditError =
 
 const MESSAGES: Record<Exclude<EditError, "item_unavailable" | "rejected">, string> = {
   unauthorized: "unauthorized",
+  pin_required: "Manager PIN required to edit. · 改單需要主管密碼。",
   bad_request: "The edit could not be read. · 無法讀取改單。",
   not_found: "Order not found. · 找不到訂單。",
   not_editable: "This order can no longer be edited. · 此單已不能修改。",
@@ -62,6 +70,7 @@ const MESSAGES: Record<Exclude<EditError, "item_unavailable" | "rejected">, stri
 
 const STATUS: Record<EditError, number> = {
   unauthorized: 401,
+  pin_required: 403,
   bad_request: 400,
   not_found: 404,
   not_editable: 409,
@@ -107,12 +116,19 @@ export async function POST(
   const orderId = Number.parseInt(id, 10);
   if (!Number.isFinite(orderId)) return refuse("bad_request");
 
+  const approvedRevision = editApprovalFromRequest(request, orderId);
+  if (approvedRevision === null) return refuse("pin_required");
+
   let body: OrderEditRequest;
   try {
     body = OrderEditRequestSchema.parse(await request.json());
   } catch {
     return refuse("bad_request");
   }
+
+  // A later revision than the PIN was given for is another edit. An earlier
+  // one cannot write (a repeat or a conflict), so it keeps its own answer.
+  if (body.baseRevision > approvedRevision) return refuse("pin_required");
 
   const tenant = publicTenant();
   if (tenant.taxRateBps == null) return refuse("unavailable", "Tax rate is not configured. · 稅率未設定。");
@@ -180,6 +196,7 @@ export async function POST(
       // The board is one shared session with no per-person identity
       // (kitchenSession.ts), as for 重印.
       actor: "kitchen",
+      approvedBy: CANCEL_PIN_ACTOR,
       printChange,
       // A web customer was quoted a total online and pays at the counter:
       // the note says what it was. Never printed.

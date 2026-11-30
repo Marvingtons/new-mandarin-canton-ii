@@ -8,6 +8,7 @@ import { useKT } from "@/components/kitchen/KitchenI18n";
 import { useKitchenLive } from "@/components/kitchen/KitchenLive";
 import OrderCard, { type CardRequest } from "@/components/kitchen/OrderCard";
 import ReprintDialog from "@/components/kitchen/ReprintDialog";
+import EditPinPrompt from "@/components/kitchen/EditPinPrompt";
 import CancelPinDialog from "@/components/kitchen/CancelPinDialog";
 import { OrderCardSkeleton } from "@/components/kitchen/ui/Skeleton";
 import { useShortcuts } from "@/components/kitchen/ui/shortcuts";
@@ -23,7 +24,7 @@ import { useShortcuts } from "@/components/kitchen/ui/shortcuts";
  * C complete, P reprint, E edit (改單, opens the POS on the order), X cancel. A selected card is ringed in lacquer.
  */
 
-type Pending = { kind: "reprint" | "cancel"; order: Order } | null;
+type Pending = { kind: "reprint" | "cancel" | "edit"; order: Order } | null;
 
 export default function OrderList({
   orders,
@@ -68,11 +69,10 @@ export default function OrderList({
         void act(order, kind).then(done);
         return;
       }
-      // 改單: the POS, preloaded with this order. Nothing is written until
-      // its Save, so there is nothing to confirm here.
+      // 改單: the manager PIN, then the POS preloaded with this order.
       if (kind === "edit") {
         if (order.status === "CANCELLED") return;
-        router.push(`${boardPath}/pos?edit=${order.id}`);
+        setDialog({ kind, order });
         return;
       }
       if (kind === "reprint" && order.status === "CANCELLED") return;
@@ -80,7 +80,7 @@ export default function OrderList({
       setCancelNote("");
       setDialog({ kind, order });
     },
-    [act, done, router, boardPath],
+    [act, done],
   );
 
   /* ---- keyboard ---- */
@@ -152,6 +152,17 @@ export default function OrderList({
             const order = dialog.order;
             setDialog(null);
             void act(order, "reprint", { station, changeTicketId }).then(done);
+          }}
+        />
+      )}
+
+      {dialog?.kind === "edit" && (
+        <EditPinPrompt
+          order={dialog.order}
+          onClose={() => setDialog(null)}
+          onApproved={() => {
+            setDialog(null);
+            router.push(`${boardPath}/pos?edit=${dialog.order.id}`);
           }}
         />
       )}

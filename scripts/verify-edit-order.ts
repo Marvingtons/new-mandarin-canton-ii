@@ -26,6 +26,9 @@
  *      without printing unless asked; a web order's staff note
  *  11. a change ticket that gives up is marked failed and found by the alert
  *  12. the revisions route reports each edit
+ *  14. the manager PIN: no approval is a 403 and nothing is written; a wrong
+ *      PIN leaves the order untouched; a right one writes a revision with
+ *      approved_by; one order, one save, one tablet, 30 minutes
  *
  * ⚠️ WINDOWS: PostgreSQL refuses to start under an administrative token; run
  * from a NON-ELEVATED shell.
@@ -40,6 +43,7 @@ const PORT = 55453;
 const DB_NAME = "nmc_edit_test";
 const TENANT = "edit-test";
 const PASSWORD = "verify-edit-order-password";
+const PIN = "2468";
 const BYPASS = "verify-edit-order-bypass";
 const PRINT_SECRET = "verify-edit-order-print";
 const MAC = "00:11:62:00:00:17";
@@ -157,7 +161,41 @@ interface EditAnswer {
   };
 }
 
+/** The PIN, as the prompt sends it. */
+async function authorize(m: Mods, id: number, pin?: string): Promise<{ status: number; code?: string; approval: string | null }> {
+  const res = await m.orderAction.POST(
+    kitchenRequest(`/api/kitchen/orders/${id}`, { method: "POST", body: JSON.stringify({ action: "authorize_edit", pin }) }),
+    ctx(id),
+  );
+  const body = (await res.json()) as { code?: string };
+  return { status: res.status, code: body.code, approval: res.headers.get("set-cookie")?.split(";")[0] ?? null };
+}
+/** Run `fn` with extra cookies on the tablet, as after the right PIN. */
+async function withCookie<T>(extra: string | null, fn: () => Promise<T>): Promise<T> {
+  const board = cookie;
+  if (extra) cookie = `${board}; ${extra}`;
+  try {
+    return await fn();
+  } finally {
+    cookie = board;
+  }
+}
+
+/** An edit by a manager: the PIN for this order, then the request. */
 async function edit(
+  m: Mods,
+  id: number,
+  baseRevision: number,
+  lines: Line[],
+  extra: Record<string, unknown> = {},
+  bypass = true,
+): Promise<EditAnswer> {
+  const { approval } = await authorize(m, id, PIN);
+  return withCookie(approval, () => rawEdit(m, id, baseRevision, lines, extra, bypass));
+}
+
+/** The request alone, with whatever the tablet's cookies are. */
+async function rawEdit(
   m: Mods,
   id: number,
   baseRevision: number,
@@ -284,6 +322,8 @@ async function s2_idempotency(m: Mods): Promise<void> {
   await drain(m);
   const order = (await m.repo.getOrderById(TENANT, id))!;
   const body = JSON.stringify({ baseRevision: 0, editToken: "double-tap-token-1", lines: [...loaded(order), line(m, "egg-rolls")] });
+  const board = cookie;
+  cookie = `${board}; ${(await authorize(m, id, PIN)).approval}`;
   const [a, b] = await Promise.all([
     m.edit.POST(kitchenRequest(`/api/kitchen/orders/${id}/edit`, { method: "POST", body }), ctx(id)),
     m.edit.POST(kitchenRequest(`/api/kitchen/orders/${id}/edit`, { method: "POST", body }), ctx(id)),
@@ -294,6 +334,7 @@ async function s2_idempotency(m: Mods): Promise<void> {
   check("both taps answer 200 (one saved, one its repeat)", statuses === "200,200", `${statuses} ${JSON.stringify([ja.code, jb.code])}`);
   check("exactly one says duplicate", [ja.duplicate, jb.duplicate].filter(Boolean).length === 1);
   const retry = await m.edit.POST(kitchenRequest(`/api/kitchen/orders/${id}/edit`, { method: "POST", body }), ctx(id));
+  cookie = board;
   const jr = (await retry.json()) as EditAnswer["body"];
   check("a later retry of the same token is the same save, not a conflict", retry.status === 200 && jr.duplicate === true && jr.revision === 1);
   const { rows: revs } = await q(m, "select count(*)::int as n from order_revisions where order_id = $1", [id]);
@@ -718,6 +759,100 @@ async function s13_discount(m: Mods): Promise<void> {
   check("the same lines and no flag again is no change", nothing.status === 422 && nothing.body.code === "no_changes");
 }
 
+async function s14_managerPin(m: Mods): Promise<void> {
+  console.log("\n14. 改單 needs the manager PIN, for one save of one order");
+  const approvals = await import("../src/lib/auth/editApproval");
+  await reset(m);
+  const id = await place(m, [line(m, "beef-broccoli")]);
+  const other = await place(m, [line(m, "beef-broccoli")]);
+  await drain(m);
+  const before = (await m.repo.getOrderById(TENANT, id))!;
+  const lines = [...loaded(before), line(m, "egg-rolls")];
+  const untouched = async (label: string) => {
+    const now = (await m.repo.getOrderById(TENANT, id))!;
+    const { rows } = await q(m, "select count(*)::int as n from order_revisions where order_id = $1", [id]);
+    check(`${label}: no revision, order and print queue unchanged`,
+      JSON.stringify(now) === JSON.stringify(before) && rows[0].n === 0 && (await poll(m)) === null);
+  };
+  const denied = (r: EditAnswer) => r.status === 403 && r.body.code === "pin_required";
+
+  // --- rejected without the PIN
+  check("edit without the PIN: 403 pin_required", denied(await rawEdit(m, id, 0, lines)));
+  check("a dry run without it: 403", denied(await rawEdit(m, id, 0, lines, { dryRun: true })));
+  const smuggled = await rawEdit(m, id, 0, lines, { pin: PIN });
+  check("the PIN in the edit body is not an approval: 403", denied(smuggled));
+  const unlock = await m.manager.POST(kitchenRequest("/api/kitchen/manager", { method: "POST", body: JSON.stringify({ pin: PIN }) }));
+  const history = unlock.headers.get("set-cookie")!.split(";")[0];
+  check("the History unlock does not open an edit", denied(await withCookie(history, () => rawEdit(m, id, 0, lines))));
+  check("  nor renamed as an approval",
+    denied(await withCookie(history.replace("nmc_manager", "nmc_edit_approval"), () => rawEdit(m, id, 0, lines))));
+  await untouched("without the PIN");
+
+  // --- wrong PIN
+  const wrong = await authorize(m, id, "1111");
+  check("a wrong PIN: 403 pin_wrong, no approval", wrong.status === 403 && wrong.code === "pin_wrong" && wrong.approval === null);
+  const none = await authorize(m, id);
+  check("no PIN: no approval", none.code === "pin_required" && none.approval === null);
+  check("an edit after the wrong PIN is still 403", denied(await rawEdit(m, id, 0, lines)));
+  await untouched("after a wrong PIN");
+
+  // --- bound to the order, the tablet and the clock
+  const elsewhere = await authorize(m, other, PIN);
+  check("another order's approval: 403", denied(await withCookie(elsewhere.approval, () => rawEdit(m, id, 0, lines))));
+  const key = m.session.kitchenSessionKey(kitchenRequest("/"))!;
+  const forged = (token: string | null) => withCookie(`nmc_edit_approval=${token}`, () => rawEdit(m, id, 0, lines));
+  check("another tablet's approval: 403", denied(await forged(approvals.mintEditApproval("another-session", id, 0))));
+  check("an expired approval: 403", denied(await forged(approvals.mintEditApproval(key, id, 0, Date.now() - 31 * 60_000))));
+  check("one that outlives 30 minutes, though signed: 403", denied(await forged(approvals.mintEditApproval(key, id, 0, Date.now() + 60_000))));
+  const good = approvals.mintEditApproval(key, id, 0)!;
+  check("a tampered signature: 403", denied(await forged(good.slice(0, -1) + (good.endsWith("0") ? "1" : "0"))));
+  check("the order id swapped: 403", denied(await forged(approvals.mintEditApproval(key, other, 0)!.replace(String(other), String(id)))));
+  await untouched("after every bad approval");
+
+  // --- the right PIN: one edit session, one save
+  const ok = await authorize(m, id, PIN);
+  check("the right PIN answers 200 with an approval that carries no PIN", ok.status === 200 && !!ok.approval && !ok.approval.includes(`=${PIN}`));
+  await untouched("the PIN alone");
+  await withCookie(ok.approval, async () => {
+    check("dry runs as often as needed", (await rawEdit(m, id, 0, lines, { dryRun: true })).status === 200 && (await rawEdit(m, id, 0, lines, { dryRun: true })).status === 200);
+    const saved = await rawEdit(m, id, 0, lines);
+    check("the save goes through and queues its change ticket", saved.status === 200 && saved.body.revision === 1 && !!saved.body.changeTicketId);
+    check("a second save on the same approval: 403", denied(await rawEdit(m, id, 1, loaded(before))));
+    const replay = await rawEdit(m, id, 0, loaded(before));
+    check("and passing the old revision only gets a conflict", replay.status === 409 && replay.body.code === "conflict");
+  });
+  const { rows } = await q(m, "select actor, approved_by from order_revisions where order_id = $1", [id]);
+  check("one revision, approved_by manager-pin, actor still kitchen",
+    rows.length === 1 && rows[0].approved_by === "manager-pin" && rows[0].actor === "kitchen", JSON.stringify(rows));
+  check("改單 prints", (await drain(m)) === 1);
+
+  // --- the shared limit
+  await q(m, "delete from cancel_pin_failures");
+  for (let i = 0; i < 5; i++) await authorize(m, id, "1111");
+  check("5 wrong PINs: 429 even for the right one", (await authorize(m, id, PIN)).status === 429);
+  const cancel = await m.orderAction.POST(
+    kitchenRequest(`/api/kitchen/orders/${id}`, { method: "POST", body: JSON.stringify({ action: "cancel", pin: PIN }) }), ctx(id));
+  check("  and cancel is locked with it", cancel.status === 429);
+  await q(m, "delete from cancel_pin_failures");
+  delete process.env.CANCEL_PIN;
+  check("no PIN configured: 503, and an old approval stops working",
+    (await authorize(m, id, PIN)).status === 503 && denied(await withCookie(ok.approval, () => rawEdit(m, id, 1, loaded(before)))));
+  process.env.CANCEL_PIN = PIN;
+  const ended = await m.orderAction.POST(kitchenRequest(`/api/kitchen/orders/${id}`, { method: "POST", body: JSON.stringify({ action: "end_edit" }) }), ctx(id));
+  check("leaving the edit clears the approval", (ended.headers.get("set-cookie") ?? "").startsWith("nmc_edit_approval=; Path=/; Max-Age=0"));
+
+  // --- migration 020: an existing database gets the column, up, again and down
+  const sqlFile = (f: string) => readFile(join(process.cwd(), "src", "lib", "db", "migrations", f), "utf8");
+  const has = async () =>
+    (await q(m, "select is_nullable, data_type from information_schema.columns where table_name = 'order_revisions' and column_name = 'approved_by'")).rows[0];
+  await q(m, await sqlFile("down_020_to_019.sql"));
+  check("down_020 drops approved_by", (await has()) === undefined);
+  await q(m, await sqlFile("020_order_revisions_approved_by.sql"));
+  await q(m, await sqlFile("020_order_revisions_approved_by.sql"));
+  const col = await has();
+  check("020 adds it, nullable text, safe to run twice", col?.is_nullable === "YES" && col.data_type === "text");
+}
+
 async function main(): Promise<void> {
   const dataDir = await mkdtemp(join(tmpdir(), "nmc-edit-test-"));
   const { default: EmbeddedPostgres } = await import("embedded-postgres");
@@ -737,7 +872,7 @@ async function main(): Promise<void> {
   process.env.TENANT_TAX_RATE_BPS = "875";
   process.env.ORDER_NUMBER_PREFIX = "A";
   process.env.ADMIN_DASH_PASSWORD = PASSWORD;
-  process.env.CANCEL_PIN = "2468";
+  process.env.CANCEL_PIN = PIN;
   process.env.ORDER_GATE_BYPASS = BYPASS;
   process.env.OTP_SIGNING_SECRET = "verify-edit-order-otp-secret-0123456789abcdef";
   process.env.CLOUDPRNT_SECRET = PRINT_SECRET;
@@ -786,6 +921,7 @@ async function main(): Promise<void> {
     await s11_failure(m);
     await s12_revisions(m);
     await s13_discount(m);
+    await s14_managerPin(m);
   } finally {
     await pool.closeOrdersPool();
     console.log("\nstopping postgres…");

@@ -67,6 +67,7 @@ let db: Client;
 let route: PrintRoute;
 let repo: typeof import("../src/lib/orders/repository");
 let edit: { POST: Handler };
+let orderAction: { POST: Handler };
 /**
  * The print route's per-IP limiter (120 a minute) is sized for a printer
  * polling every 3 s; this run polls every 200 ms, so it is cleared before
@@ -521,10 +522,19 @@ async function s6_reprintAndChange(online: SimPrinter, store: SimPrinter): Promi
   };
   const saveEdit = async (quantity: number): Promise<boolean> => {
     const { rows } = await db.query(`select revision from orders where id = $1`, [id]);
+    const approval = await orderAction.POST(
+      new Request(`http://localhost/api/kitchen/orders/${id}`, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ action: "authorize_edit", pin: "2468" }),
+      }),
+      { params: Promise.resolve({ id: String(id) }) },
+    );
+    const approved = `${cookie}; ${approval.headers.get("set-cookie")?.split(";")[0]}`;
     const res = await edit.POST(
       new Request(`http://localhost/api/kitchen/orders/${id}/edit`, {
         method: "POST",
-        headers: { cookie, "content-type": "application/json", "x-gate-bypass": BYPASS },
+        headers: { cookie: approved, "content-type": "application/json", "x-gate-bypass": BYPASS },
         body: JSON.stringify({
           baseRevision: Number(rows[0].revision),
           editToken: `pool-edit-${Date.now()}-${Math.random()}`,
@@ -606,6 +616,8 @@ async function main(): Promise<void> {
     TENANT_TAX_RATE_BPS: "875",
     ORDER_NUMBER_PREFIX: "A",
     ADMIN_DASH_PASSWORD: PASSWORD,
+    MANAGER_PIN: "2468",
+    OTP_SIGNING_SECRET: "verify-printer-pool-secret-0123456789abcdef",
     ORDER_GATE_BYPASS: BYPASS,
     CLOUDPRNT_SECRET: SECRET,
     CLOUDPRNT_PRINTER_MAC_ONLINE: MAC.online,
@@ -630,6 +642,7 @@ async function main(): Promise<void> {
   const biz = await import("../src/lib/orders/businessDate");
   route = (await import("../src/app/api/print/[secret]/route")) as unknown as PrintRoute;
   repo = await import("../src/lib/orders/repository");
+  orderAction = (await import("../src/app/api/kitchen/orders/[id]/route")) as unknown as { POST: Handler };
   edit = (await import("../src/app/api/kitchen/orders/[id]/edit/route")) as unknown as { POST: Handler };
   resetLimits = (await import("../src/lib/http/rateLimit")).resetRateLimits;
   cookie = `nmc_kitchen=${session.login(PASSWORD)}`;

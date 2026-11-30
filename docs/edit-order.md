@@ -24,6 +24,15 @@ recorded under **Decisions** at the end.
 The 18 existing `ticket:sample` outputs (PNG and StarPRNT) are byte-identical
 before and after the renderer change; `verify:ticket-glyphs` passes.
 
+### Manager PIN (migration 020)
+
+Opening an edit asks for the manager PIN. The right one (`authorize_edit` on
+`POST /api/kitchen/orders/[id]`) sets a signed httpOnly cookie for one order at
+one revision on one tablet, for 30 minutes (`lib/auth/editApproval.ts`). The
+edit route, dry runs included, answers 403 `pin_required` without it; a save
+moves the revision on, so each PIN is good for one save. Each revision records
+`approved_by` (`manager-pin`). The change ticket is unaffected.
+
 ### As built (Phase 2)
 
 Screenshots of the running app (`node docs/edit-order/shoot-app.mjs`), next

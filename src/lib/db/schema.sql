@@ -573,3 +573,7 @@ create table if not exists cancel_pin_failures (
 create index if not exists cancel_pin_failures_session_idx
   on cancel_pin_failures (tenant_id, session_key, failed_at);
 alter table cancel_pin_failures enable row level security;
+
+-- 020: 改單 needs the manager PIN. Who authorised the edit that superseded
+-- this version: 'manager-pin'. NULL on edits saved before 020.
+alter table order_revisions add column if not exists approved_by text;

@@ -1,5 +1,5 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
-import { unlockHistory } from "./manager";
+import { approveEdit, EDIT_PIN, unlockHistory } from "./manager";
 import { E2E_KITCHEN_PASSWORD } from "./env";
 import { enableTestMode } from "./testMode";
 
@@ -153,6 +153,7 @@ async function openEdit(page: Page, id: number): Promise<void> {
   const card = page.locator(`article[data-order-id="${id}"]`);
   await expect(card).toBeVisible();
   await card.locator('[data-action="edit-order"]').click();
+  await approveEdit(page);
   await expect(page).toHaveURL(new RegExp(`/kitchen/pos\\?edit=${id}$`));
   await expect(page.locator("[data-edit-head]").first()).toBeAttached();
 }
@@ -337,6 +338,8 @@ test("a second tablet saving the same order gets the lock error and Reopen", asy
   await expect(sheet(second)).toContainText("此單已在另一部平板修改");
   await expect(sheet(second).locator('[data-action="reopen-edit"]')).toBeVisible();
   await sheet(second).locator('[data-action="reopen-edit"]').click();
+  // The order as it is now is another edit: the PIN again.
+  await approveEdit(second);
   await showTicket(second);
   await expect(second.locator("[data-ticket] [data-line]")).toHaveCount(3);
   expect((await revisions(first, order.id)).revision).toBe(1);
@@ -351,11 +354,72 @@ test("the E key opens Edit on the selected card, and the Shortcuts sheet lists i
   const card = page.locator(`article[data-order-id="${order.id}"]`);
   await card.locator("h3").click();
   await page.keyboard.press("e");
+  await approveEdit(page);
   await expect(page).toHaveURL(new RegExp(`/kitchen/pos\\?edit=${order.id}$`));
   await page.goto("/kitchen");
   await page.locator(`article[data-order-id="${order.id}"] h3`).click();
   await page.keyboard.press("Shift+Slash"); // "?"
   await expect(page.getByRole("dialog", { name: "快捷鍵" })).toContainText("改單");
+  await page.context().close();
+});
+
+test("the manager PIN: before Edit opens, again for another order, in place when it runs out", async ({ browser }) => {
+  const page = await signIn(browser);
+  const order = await placeOrder(page);
+  const other = await placeOrder(page);
+  await printQueue(page);
+  const prompt = page.getByRole("dialog", { name: "改單需要主管密碼 Manager PIN required to edit" });
+  const editHead = page.locator("[data-edit-head]");
+  const tapEdit = (id: number) => page.locator(`article[data-order-id="${id}"] [data-action="edit-order"]`).click();
+
+  // Wrong, then dismissed: nothing opens, nothing changes.
+  await page.goto("/kitchen");
+  await tapEdit(order.id);
+  await expect(prompt).toBeVisible();
+  for (const d of "0000") await prompt.locator(`[data-pin-key="${d}"]`).click();
+  await prompt.locator('[data-action="manager-unlock"]').click();
+  await expect(prompt.locator("[data-pin-error]")).toHaveText("密碼錯誤 Wrong PIN");
+  await prompt.getByRole("button", { name: "返回" }).click();
+  await expect(prompt).toHaveCount(0);
+  await expect(page).toHaveURL(/\/kitchen$/);
+
+  // A typed URL meets the same prompt, with none of the order behind it.
+  await page.goto(`/kitchen/pos?edit=${order.id}`);
+  await expect(prompt).toBeVisible();
+  await expect(editHead).toHaveCount(0);
+  await approveEdit(page);
+  await expect(editHead.first()).toBeAttached();
+
+  // One order's approval does not open another, and cancelling ends it.
+  await page.goto("/kitchen");
+  await tapEdit(other.id);
+  await expect(prompt).toBeVisible();
+  await prompt.getByRole("button", { name: "返回" }).click();
+  await openEdit(page, order.id);
+  await showTicket(page);
+  await page.locator('[data-action="cancel-edit"]:visible').first().click();
+  await expect(page).toHaveURL(/\/kitchen$/);
+  // WebKit's approval is a re-set copy the server's Secure removal cannot reach.
+  if (browser.browserType().name() !== "webkit") {
+    await expect.poll(async () => (await page.context().cookies()).some((c) => c.name === "nmc_edit_approval")).toBe(false);
+  }
+
+  // Runs out mid-edit: the PIN is asked over the sheet and the changes survive.
+  await openEdit(page, order.id);
+  await tapDish(page, "egg-rolls");
+  await showTicket(page);
+  await page.context().clearCookies({ name: EDIT_PIN.cookie });
+  await save(page).click();
+  await expect(prompt).toBeVisible();
+  await approveEdit(page);
+  await expect(sheet(page).locator('[data-block="added"] li')).toHaveCount(1);
+  await page.context().clearCookies({ name: EDIT_PIN.cookie });
+  await sheet(page).locator('[data-action="confirm-edit"]').click();
+  await approveEdit(page);
+  await expect(page).toHaveURL(/\/kitchen$/);
+  expect((await revisions(page, order.id)).revision).toBe(1);
+  expect((await revisions(page, other.id)).revision).toBe(0);
+  expect(await printQueue(page)).toBe(1);
   await page.context().close();
 });
 

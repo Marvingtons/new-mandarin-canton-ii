@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { E2E_KITCHEN_PASSWORD } from "./env";
-import { unlockHistory } from "./manager";
+import { approveEdit, unlockHistory } from "./manager";
 import { enableTestMode } from "./testMode";
 
 /**
@@ -126,6 +126,7 @@ test("九折 toggles the totals, and the register copy prints the line", async (
   // 改單 loads the toggle on; turning it off must say so (null), because a
   // request without the flag keeps the discount.
   await page.goto(`/kitchen/pos?edit=${body.order.id}`);
+  await approveEdit(page);
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await expect(total).toHaveText("$16.58");
   await toggle.click();
@@ -137,6 +138,7 @@ test("九折 toggles the totals, and the register copy prints the line", async (
   await page.locator('[data-action="confirm-edit"]').click();
   await expect(page).toHaveURL(/\/kitchen$/);
   await page.goto(`/kitchen/pos?edit=${body.order.id}`);
+  await approveEdit(page);
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(total).toHaveText("$18.43");
 

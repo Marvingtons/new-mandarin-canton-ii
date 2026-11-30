@@ -1,13 +1,16 @@
 import "server-only";
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { managerPin } from "@/config/tenant.server";
 import { ordersPool } from "@/lib/db/postgres";
 
 /**
  * The MANAGER PIN (MANAGER_PIN, or its older name CANCEL_PIN): the check and
- * its rate limit. It guards two things on the board:
+ * its rate limit. It guards three things on the board:
  *
  *   Cancel     asked on every cancel (the PIN rides the cancel itself)
+ *   Edit       asked to open each 改單, good for one save of that order
+ *              (lib/auth/editApproval.ts)
  *   History    unlocks the History tab for 10 minutes of inactivity
  *              (lib/auth/managerUnlock.ts)
  *
@@ -17,10 +20,10 @@ import { ordersPool } from "@/lib/db/postgres";
  * limiter (lib/http/rateLimit) is per Worker isolate and a 4-digit PIN is
  * only 10,000 guesses.
  *
- * ONE COUNTER. Cancel and the History unlock share it (the table is still
+ * ONE COUNTER. Cancel, Edit and the History unlock share it (the table is still
  * called cancel_pin_failures, from when cancel was the only user; no
  * migration). Five wrong between them inside 10 minutes from one tablet
- * session lock BOTH for 60 seconds from the last wrong one: guessing on one
+ * session lock ALL of them for 60 seconds from the last wrong one: guessing on one
  * screen cannot reset the other.
  *
  * After the cooldown it may try again; one more wrong is still 5 inside 10
@@ -30,7 +33,7 @@ import { ordersPool } from "@/lib/db/postgres";
 export const MANAGER_PIN_MAX_FAILURES = 5;
 export const MANAGER_PIN_WINDOW_SECONDS = 10 * 60;
 export const MANAGER_PIN_COOLDOWN_SECONDS = 60;
-/** History's word for a cancel authorised with the PIN. Stored on orders; do not rename. */
+/** History's word for a cancel (or an edit) authorised with the PIN. Stored on orders; do not rename. */
 export const CANCEL_PIN_ACTOR = "manager-pin";
 
 export function managerPinMatches(submitted: string, expected: string): boolean {
@@ -66,4 +69,45 @@ export async function recordManagerPinFailure(tenantId: string, sessionKey: stri
     [tenantId, sessionKey],
   );
   return managerPinCooldown(tenantId, sessionKey);
+}
+
+/**
+ * The PIN half of a cancel or an edit approval: null when `pin` is right,
+ * otherwise the refusal to return. No PIN: 401. Wrong: 403, and counted.
+ * Too many wrong: 429. None configured: 503.
+ */
+export async function refuseManagerPin(
+  tenantId: string,
+  sessionKey: string,
+  pin: string | undefined,
+  purpose: "cancel" | "edit",
+): Promise<Response | null> {
+  const expected = managerPin();
+  if (expected === null) {
+    return Response.json(
+      { ok: false, code: "pin_unconfigured", error: "No manager PIN is set (MANAGER_PIN)." },
+      { status: 503 },
+    );
+  }
+  if (!pin) {
+    return Response.json(
+      { ok: false, code: "pin_required", error: `The manager PIN is required to ${purpose}.` },
+      { status: 401 },
+    );
+  }
+  const wait = await managerPinCooldown(tenantId, sessionKey);
+  if (wait > 0) {
+    return Response.json(
+      { ok: false, code: "pin_cooldown", retryAfterSeconds: wait, error: "Too many wrong PINs. Wait, then try again." },
+      { status: 429, headers: { "retry-after": String(wait) } },
+    );
+  }
+  if (!managerPinMatches(pin, expected)) {
+    const after = await recordManagerPinFailure(tenantId, sessionKey);
+    return Response.json(
+      { ok: false, code: "pin_wrong", retryAfterSeconds: after, error: "Wrong PIN." },
+      { status: 403 },
+    );
+  }
+  return null;
 }

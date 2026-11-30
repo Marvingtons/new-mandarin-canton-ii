@@ -2709,6 +2709,8 @@ export interface SaveOrderEditInput {
   items: OrderLine[];
   totals: OrderTotals;
   actor: string;
+  /** Who authorised it: "manager-pin". */
+  approvedBy: string;
   /** A COMPLETED order prints no change ticket unless staff ask (docs, open question 3). */
   printChange: boolean;
   /** Appended to staff_note, e.g. a web order's "edited by staff, was $X". Never printed. */
@@ -2884,8 +2886,8 @@ export async function saveOrderEdit(
     // 3. the version being replaced, with what replaced it
     await client.query(
       `insert into order_revisions
-         (order_id, tenant_id, revision, items, totals, staff_note, actor, diff, edit_token)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+         (order_id, tenant_id, revision, items, totals, staff_note, actor, diff, edit_token, approved_by)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
       [
         input.orderId,
         tenantId,
@@ -2896,6 +2898,7 @@ export async function saveOrderEdit(
         input.actor,
         JSON.stringify(diff),
         input.editToken,
+        input.approvedBy,
       ],
     );
 

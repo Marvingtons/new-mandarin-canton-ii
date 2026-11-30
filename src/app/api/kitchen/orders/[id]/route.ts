@@ -1,12 +1,11 @@
 import { z } from "zod";
-import { managerPin, publicTenant } from "@/config/tenant.server";
+import { publicTenant } from "@/config/tenant.server";
 import { hasKitchenSessionFromRequest, kitchenSessionKey } from "@/lib/auth/kitchenSession";
 import {
   CANCEL_PIN_ACTOR,
-  managerPinCooldown,
-  managerPinMatches,
-  recordManagerPinFailure,
+  refuseManagerPin,
 } from "@/lib/auth/managerPin";
+import { editApprovalCookieHeader, mintEditApproval } from "@/lib/auth/editApproval";
 import {
   cancelOrder,
   getOrderById,
@@ -30,10 +29,10 @@ import { STATIONS } from "@/config/stations";
 export const runtime = "nodejs";
 
 const BodySchema = z.strictObject({
-  action: z.enum(["accept", "complete", "cancel", "reprint", "notify", "undo"]),
+  action: z.enum(["accept", "complete", "cancel", "reprint", "notify", "undo", "authorize_edit", "end_edit"]),
   /** Why, for a cancel. Stored on staff_note; never printed. */
   note: z.string().max(500).optional(),
-  /** For a cancel: the manager PIN (CANCEL_PIN). Checked here, never echoed. */
+  /** For a cancel or authorize_edit: the manager PIN (CANCEL_PIN). Checked here, never echoed. */
   pin: z.string().max(16).optional(),
   /**
    * For a reprint: which printer. Omitted = the station it is already on,
@@ -137,40 +136,40 @@ export async function POST(
   // 取消: CANCELLED, with the reason on staff_note, and the print pointer
   // cleared so nothing reads as in flight. Never re-offered to the printer.
   //
-  // MANAGER PIN. Staff take, print and edit orders on the board password
-  // alone; cancelling one needs MANAGER_PIN as well, checked HERE (the client
+  // MANAGER PIN. Staff take and print orders on the board password
+  // alone; cancelling one (or editing it, below) needs MANAGER_PIN as well, checked HERE (the client
   // never learns it). No PIN: 401. Wrong: 403, and counted per tablet
   // session on the counter the History unlock shares; 5 wrong in 10
   // minutes: 429 for 60 seconds (lib/auth/managerPin).
   // Undo of a cancel is the "undo" action above and needs no PIN.
   if (body.action === "cancel") {
-    const expected = managerPin();
-    if (expected === null) {
+    const refused = await refuseManagerPin(tenant.tenantId, kitchenSessionKey(request) ?? "unknown", body.pin, "cancel");
+    if (refused) return refused;
+    const cancelled = await cancelOrder(tenant.tenantId, orderId, body.note ?? null, CANCEL_PIN_ACTOR);
+    return Response.json({ ok: true, order: cancelled ?? order });
+  }
+
+  // 改單: the manager PIN opens ONE edit of this order (lib/auth/editApproval).
+  // Nothing is written here; the edit route refuses a save without this cookie.
+  if (body.action === "authorize_edit") {
+    const sessionKey = kitchenSessionKey(request);
+    const refused = await refuseManagerPin(tenant.tenantId, sessionKey ?? "unknown", body.pin, "edit");
+    if (refused) return refused;
+    const approval = mintEditApproval(sessionKey, orderId, order.revision);
+    if (!approval) {
       return Response.json(
-        { ok: false, code: "pin_unconfigured", error: "No manager PIN is set (MANAGER_PIN)." },
+        { ok: false, code: "unavailable", error: "Editing cannot be approved (OTP_SIGNING_SECRET is not set)." },
         { status: 503 },
       );
     }
-    if (!body.pin) {
-      return Response.json({ ok: false, code: "pin_required", error: "The manager PIN is required to cancel." }, { status: 401 });
-    }
-    const sessionKey = kitchenSessionKey(request) ?? "unknown";
-    const wait = await managerPinCooldown(tenant.tenantId, sessionKey);
-    if (wait > 0) {
-      return Response.json(
-        { ok: false, code: "pin_cooldown", retryAfterSeconds: wait, error: "Too many wrong PINs. Wait, then try again." },
-        { status: 429, headers: { "retry-after": String(wait) } },
-      );
-    }
-    if (!managerPinMatches(body.pin, expected)) {
-      const after = await recordManagerPinFailure(tenant.tenantId, sessionKey);
-      return Response.json(
-        { ok: false, code: "pin_wrong", retryAfterSeconds: after, error: "Wrong PIN." },
-        { status: 403 },
-      );
-    }
-    const cancelled = await cancelOrder(tenant.tenantId, orderId, body.note ?? null, CANCEL_PIN_ACTOR);
-    return Response.json({ ok: true, order: cancelled ?? order });
+    return Response.json(
+      { ok: true },
+      { headers: { "cache-control": "no-store", "set-cookie": editApprovalCookieHeader(approval) } },
+    );
+  }
+  // 取消修改: the approval goes with the edit it was for.
+  if (body.action === "end_edit") {
+    return Response.json({ ok: true }, { headers: { "set-cookie": editApprovalCookieHeader(null) } });
   }
 
   const nextStatus = body.action === "accept" ? "ACCEPTED" : "COMPLETED";

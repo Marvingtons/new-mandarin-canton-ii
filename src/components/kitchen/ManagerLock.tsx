@@ -34,9 +34,29 @@ export const MANAGER_UNLOCK_MS = 10 * 60 * 1000;
 /** CANCEL_PIN / MANAGER_PIN is 4 to 8 digits. */
 const PIN_MIN_DIGITS = 4;
 
-type UnlockResult =
+export type UnlockResult =
   | { ok: true }
   | { ok: false; reason: "wrong" | "cooldown" | "unconfigured" | "error"; retryAfterSeconds: number };
+
+/** Send a PIN to a route that checks it (History, 改單) and read the answer. */
+export async function postPin(url: string, payload: Record<string, unknown>): Promise<UnlockResult> {
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = (await res.json()) as { ok: boolean; code?: string; retryAfterSeconds?: number };
+    if (res.ok && body.ok) return { ok: true };
+    const retryAfterSeconds = body.retryAfterSeconds ?? 0;
+    if (body.code === "pin_wrong") return { ok: false, reason: "wrong", retryAfterSeconds };
+    if (body.code === "pin_cooldown") return { ok: false, reason: "cooldown", retryAfterSeconds };
+    if (body.code === "pin_unconfigured") return { ok: false, reason: "unconfigured", retryAfterSeconds: 0 };
+    return { ok: false, reason: "error", retryAfterSeconds: 0 };
+  } catch {
+    return { ok: false, reason: "error", retryAfterSeconds: 0 };
+  }
+}
 
 interface ManagerLockValue {
   unlocked: boolean;
@@ -84,25 +104,9 @@ export function ManagerLockProvider({
   }, [until, lock]);
 
   const unlock = useCallback(async (pin: string): Promise<UnlockResult> => {
-    try {
-      const res = await fetch("/api/kitchen/manager", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ pin }),
-      });
-      const body = (await res.json()) as { ok: boolean; code?: string; until?: number; retryAfterSeconds?: number };
-      if (res.ok && body.ok) {
-        setUntil(Date.now() + MANAGER_UNLOCK_MS);
-        return { ok: true };
-      }
-      const retryAfterSeconds = body.retryAfterSeconds ?? 0;
-      if (body.code === "pin_wrong") return { ok: false, reason: "wrong", retryAfterSeconds };
-      if (body.code === "pin_cooldown") return { ok: false, reason: "cooldown", retryAfterSeconds };
-      if (body.code === "pin_unconfigured") return { ok: false, reason: "unconfigured", retryAfterSeconds: 0 };
-      return { ok: false, reason: "error", retryAfterSeconds: 0 };
-    } catch {
-      return { ok: false, reason: "error", retryAfterSeconds: 0 };
-    }
+    const result = await postPin("/api/kitchen/manager", { pin });
+    if (result.ok) setUntil(Date.now() + MANAGER_UNLOCK_MS);
+    return result;
   }, []);
 
   const touch = useCallback(() => {
@@ -137,10 +141,17 @@ export function ManagerPinPrompt({
   onUnlocked,
   onClose,
   inline = false,
+  title,
+  hint,
+  submit: submitPin,
 }: {
   onUnlocked: () => void;
   onClose?: () => void;
   inline?: boolean;
+  /** 改單 asks with its own words and its own route (EditPinPrompt). Default: History. */
+  title?: string;
+  hint?: string;
+  submit?: (pin: string) => Promise<UnlockResult>;
 }) {
   const t = useKT();
   const { unlock } = useManagerLock();
@@ -169,7 +180,7 @@ export function ManagerPinPrompt({
   const submit = async () => {
     if (!canSubmit) return;
     setBusy(true);
-    const result = await unlock(pin);
+    const result = await (submitPin ?? unlock)(pin);
     setBusy(false);
     if (result.ok) {
       onUnlocked();
@@ -190,7 +201,7 @@ export function ManagerPinPrompt({
 
   const body = (
     <div className="flex flex-col gap-2" data-manager-pin>
-      <p className="text-staff-body text-staff-soft">{t("manager.hint")}</p>
+      <p className="text-staff-body text-staff-soft">{hint ?? t("manager.hint")}</p>
       <PinPad
         pin={pin}
         onChange={(next) => {
@@ -247,7 +258,7 @@ export function ManagerPinPrompt({
     );
   }
   return (
-    <Dialog title={t("manager.title")} onClose={onClose ?? (() => {})}>
+    <Dialog title={title ?? t("manager.title")} onClose={onClose ?? (() => {})}>
       {body}
     </Dialog>
   );

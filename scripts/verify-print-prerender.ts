@@ -196,6 +196,7 @@ async function s2_editedBeforeHandOver(h: Handlers, repo: Repo, pre: Pre, pool: 
     items: [...order.items, { ...order.items[0], itemId: "egg-rolls", nameEn: "Egg Rolls", nameZh: "春卷", unitCents: 350, lineCents: 350 }],
     totals: { subtotalCents: 2600, taxCents: 228, tipCents: 0, totalCents: 2828 },
     actor: "kitchen",
+    approvedBy: "manager-pin",
     printChange: false,
     staffNoteLine: null,
   });

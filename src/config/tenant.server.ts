@@ -310,7 +310,7 @@ export function ownerAlertPhone(): string | null {
 }
 
 /**
- * The MANAGER PIN (4 to 8 digits): Cancel on the board asks for it every
+ * The MANAGER PIN (4 to 8 digits): Cancel and 改單 Edit ask for it every
  * time, and it unlocks the History tab for 10 minutes (lib/auth/managerPin.ts).
  *
  * Read from MANAGER_PIN. CANCEL_PIN, its name from when cancel was the only
@@ -318,7 +318,7 @@ export function ownerAlertPhone(): string | null {
  * working; MANAGER_PIN wins when both are set.
  *
  * Separate from ADMIN_DASH_PASSWORD on purpose: every staff member has the
- * board password to take, print and edit orders; only a manager can cancel
+ * board password to take and print orders; only a manager can cancel or edit
  * one or read history. Checked server-side; never sent to a browser.
  *
  * Null when unset or malformed, and cancel and History then refuse with "no

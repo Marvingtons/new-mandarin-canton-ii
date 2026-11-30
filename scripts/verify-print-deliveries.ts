@@ -226,6 +226,7 @@ async function s17_changeTicketDelivery(h: Handlers, deps: Deps): Promise<void> 
     items: [...printed.items, { ...printed.items[0], itemId: "egg-rolls", nameEn: "Egg Rolls", nameZh: "春卷", unitCents: 350, lineCents: 350 }],
     totals: { subtotalCents: 2600, taxCents: 228, tipCents: 0, totalCents: 2828 },
     actor: "kitchen",
+    approvedBy: "manager-pin",
     printChange: false,
     staffNoteLine: null,
   });
