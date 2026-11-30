@@ -1,8 +1,9 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useKT } from "@/components/kitchen/KitchenI18n";
-import { ManagerPinPrompt, postPin } from "@/components/kitchen/ManagerLock";
+import { ManagerPinPrompt } from "@/components/kitchen/ManagerLock";
+import { postPin } from "@/components/kitchen/postPin";
 
 interface EditTarget {
   id: number;
@@ -38,12 +39,11 @@ export default function EditPinPrompt({
 /** The POS page for an order nobody has approved editing (a typed ?edit= or a reload after a conflict). */
 export function EditPinGate({ order }: { order: EditTarget }) {
   const router = useRouter();
-  const pathname = usePathname();
   return (
     <EditPinPrompt
       order={order}
       onApproved={() => router.refresh()}
-      onClose={() => router.push(pathname.replace(/\/pos\/?$/, "") || "/")}
+      onClose={() => router.push(window.location.pathname.replace(/\/pos\/?$/, "") || "/")}
     />
   );
 }
