@@ -331,6 +331,12 @@ rather than a seek to the end of it.
    same `cancel_pin_failures` counter, so migration 019 must be applied. The
    unlock is an httpOnly cookie signed with `OTP_SIGNING_SECRET`; without that
    secret History stays locked. 日結, the board, the POS and 重印 do not ask.
+   **Deploys are automatic and gated.** Workers Builds deploys every push to
+   main. `prebuild` runs `scripts/ci-gate.mjs` there (typecheck, lint, every
+   `verify:*`); a failure fails the build and nothing deploys. Apply a
+   migration BEFORE merging the PR that needs it. Test uploads:
+   `npm run upload:cf` tags them; set it as the non-production deploy command
+   in Workers Builds. After a deploy: `node scripts/smoke-production.mjs`.
 9. **印表機 Printer pool.** No migration. Deploy with `PRINTER_POOL` unset
    (off: nothing changes). Bench test with both printers side by side: set
    `PRINTER_POOL=on`, send a few web and phone orders, and check that both

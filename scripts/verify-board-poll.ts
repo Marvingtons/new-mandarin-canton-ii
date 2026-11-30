@@ -24,7 +24,6 @@
  * ⚠️ WINDOWS: run from a NON-ELEVATED shell (see verify:print-recurrence).
  */
 
-import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,7 +32,6 @@ import pg, { Client } from "pg";
 const PORT = 55448;
 const DB = "nmc_board_poll";
 const BASELINE_DB = "nmc_board_poll_baseline";
-const BASELINE_REF = process.env.BASELINE_REF ?? "main";
 const TENANT = "board-poll";
 const PASSWORD = "verify-board-poll-password";
 const TIMEZONE = "America/Los_Angeles";
@@ -208,7 +206,7 @@ async function reset(): Promise<void> {
 /* ------------------------------------------------------------ sections -- */
 
 async function s1_migration(server: { port: number }): Promise<void> {
-  console.log(`\n1. migration 013 on ${BASELINE_REF}'s schema after 011 and 012; the version query uses its index`);
+  console.log(`\n1. migration 013 on the current schema after 011 and 012; the version query uses its index`);
   const admin = new Client({ host: "localhost", port: server.port, user: "postgres", password: "postgres", database: "postgres" });
   await admin.connect();
   await admin.query(`create database ${BASELINE_DB} with encoding 'UTF8' lc_collate 'C' lc_ctype 'C' template template0`);
@@ -216,7 +214,9 @@ async function s1_migration(server: { port: number }): Promise<void> {
   const base = new Client({ host: "localhost", port: server.port, user: "postgres", password: "postgres", database: BASELINE_DB });
   await base.connect();
   try {
-    const mainSchema = execFileSync("git", ["show", `${BASELINE_REF}:src/lib/db/schema.sql`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    // The checked-out schema, not `git show main:`: a CI checkout has no main
+    // branch. 013 has long been in schema.sql, so this is the same schema.
+    const mainSchema = await readFile(join(MIGRATIONS, "..", "schema.sql"), "utf8");
     await base.query(mainSchema);
     for (const f of ["011_print_stations.sql", "012_printer_status_per_station.sql"]) {
       await base.query(await readFile(join(MIGRATIONS, f), "utf8"));

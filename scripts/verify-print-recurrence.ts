@@ -35,7 +35,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "pg";
 
-const PORT = 55433;
+// VERIFY_PORT_OFFSET: scripts/ci-gate.mjs runs the PRINTER_POOL=on rerun beside this one.
+const PORT = 55433 + Number(process.env.VERIFY_PORT_OFFSET ?? 0);
 const DB_NAME = "nmc_print_test";
 const SECRET = "verify-print-recurrence-secret";
 const MAC = "00:11:62:00:00:01";
