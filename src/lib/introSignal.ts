@@ -15,6 +15,13 @@ export const INTRO_SESSION_KEY = "nmc2-seal-stamp-seen";
 export const INTRO_SKIP_ATTR = "data-intro-skip";
 
 /**
+ * Set on <html> before the first paint when the intro WILL be shown: the
+ * page ground is ink until the curtain starts to lift, so a frame painted
+ * before the overlay is parsed is ink too. Without JS it is never set.
+ */
+export const INTRO_COVER_ATTR = "data-intro-cover";
+
+/**
  * If React never takes over, clear the curtain anyway. Long enough that
  * it can never race a working page — the overlay's own hard cap is 1.8s
  * and it has unmounted well before this — and short enough that a broken
@@ -23,8 +30,7 @@ export const INTRO_SKIP_ATTR = "data-intro-skip";
 const INTRO_FAILSAFE_MS = 8000;
 
 /**
- * THE PRE-PAINT DECISION, as source, to be run inline as the first thing
- * in <body>.
+ * THE PRE-PAINT DECISION, as source, to be run inline in <head>.
  *
  * The overlay is now in the SERVER-RENDERED HTML, because that is the only
  * way the first paint can be the curtain rather than the hero. That trades
@@ -50,9 +56,9 @@ const INTRO_FAILSAFE_MS = 8000;
  * into every HTML response, so its bytes are on the critical path.
  */
 export const INTRO_GATE_SCRIPT =
-  `(function(){var h=document.documentElement,a=${JSON.stringify(INTRO_SKIP_ATTR)},s=location.pathname!=="/";` +
+  `(function(){var h=document.documentElement,a=${JSON.stringify(INTRO_SKIP_ATTR)},c=${JSON.stringify(INTRO_COVER_ATTR)},s=location.pathname!=="/";` +
   `if(!s){try{s=sessionStorage.getItem(${JSON.stringify(INTRO_SESSION_KEY)})!==null}catch(e){s=false}}` +
-  `if(s){h.setAttribute(a,"")}else{setTimeout(function(){h.setAttribute(a,"")},${INTRO_FAILSAFE_MS})}` +
+  `if(s){h.setAttribute(a,"")}else{h.setAttribute(c,"");setTimeout(function(){h.removeAttribute(c);h.setAttribute(a,"")},${INTRO_FAILSAFE_MS})}` +
   `})()`;
 
 let lifted = false;

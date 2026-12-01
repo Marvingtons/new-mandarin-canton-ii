@@ -130,7 +130,7 @@ export default async function RootLayout({
     <html
       lang={htmlLang(locale)}
       className={`${playfair.variable} ${lora.variable} ${geist.variable} antialiased`}
-      // The intro gate writes data-intro-skip here before React loads —
+      // The intro gate writes data-intro-* here before React loads —
       // that is the whole point of it, and it is an attribute the server
       // could not have rendered, so hydration reports it as a mismatch it
       // "won't patch up". It is not a mismatch to patch up: the browser
@@ -139,13 +139,14 @@ export default async function RootLayout({
       // is exactly the scope of the lie.
       suppressHydrationWarning
     >
-      <body className="flex min-h-dvh flex-col font-body">
-        {/* FIRST CHILD OF <body>, AND THAT IS THE WHOLE MECHANISM. The
-            parser blocks on a classic inline script, so this runs before
-            it has parsed — let alone painted — the intro overlay a few
-            elements below, and decides whether that overlay exists. See
-            INTRO_GATE_SCRIPT for why this is not next/script. */}
+      {/* IN <head>, so it runs before <body> exists. Chrome can paint the
+          empty body before the parser reaches the overlay, and that frame
+          has to be ink already (see [data-intro-cover] in globals.css).
+          See INTRO_GATE_SCRIPT for why this is not next/script. */}
+      <head>
         <script dangerouslySetInnerHTML={{ __html: INTRO_GATE_SCRIPT }} />
+      </head>
+      <body className="flex min-h-dvh flex-col font-body">
         {/* WHO THIS IS, on every page — the two nodes that never change.
             In the root layout rather than per page so a crawler that
             lands anywhere (a legal page, a 404) still resolves the

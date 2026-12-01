@@ -16,6 +16,7 @@ import {
 import { restaurant } from "@/data/restaurant";
 import { HERO_POSTER, heroVideoSkipped } from "@/lib/heroMedia";
 import {
+  INTRO_COVER_ATTR,
   INTRO_SESSION_KEY,
   introWillPlay,
   signalIntroLifted,
@@ -45,13 +46,10 @@ import {
  *              the hero settles on. The mark rides up with the screen; it
  *              never fades on its own.
  *
- * THE NAME IS NEVER HIDDEN. The wordmark under the seal is there from the
- * first paint rather than letterpressed in at 0.75s, and the site header
- * (brand lockup and nav) sits ABOVE the curtain while it is up (see
- * `.stamp ~ [data-site-header]` in globals.css), so the restaurant's name
- * is on screen from the first frame and the seal animates around it. The
- * whole opening is ~1s; it used to be 1.75s at best and 2.4s at the cap,
- * with the name behind ink for all of it.
+ * THE NAME IS NEVER HIDDEN: the wordmark under the seal is there from the
+ * first paint and the seal animates around it. Everything else is: the
+ * header and the page stay under the curtain until it lifts. The whole
+ * opening is ~1s.
  *
  * WHAT IT REFUSES: progress %, tagline, sound, particles, spinner, and —
  * the one that matters — a minimum display time. The old version of this
@@ -277,6 +275,13 @@ export default function LoadingOverlay() {
       // best effort
     }
   }, [active]);
+
+  // The ink page ground ends when the curtain starts to lift, or when a
+  // route change unmounts it early. Under the curtain either way.
+  useEffect(() => {
+    if (!active || phase !== "in") return;
+    return () => document.documentElement.removeAttribute(INTRO_COVER_ATTR);
+  }, [active, phase]);
 
   // Scroll lock, for exactly as long as the overlay is up.
   //
