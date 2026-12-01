@@ -8,9 +8,10 @@ equal every migration applied in order.
 ## Unused since dine-in was retired (2026-11-14)
 
 The POS no longer takes seated dine-in orders. That commit changed code only:
-**no migration was written and nothing was dropped or altered.** These are
-now unused by the application and can be dropped in a later migration once
-nobody needs the historical rows' table data:
+**no migration was written and nothing was dropped or altered.** Apart from
+`is_addon` and the channel value (see below), these are unused by the
+application and can be dropped in a later migration once nobody needs the
+historical rows' table data:
 
 | Object | Added in | What it held |
 | --- | --- | --- |
@@ -22,9 +23,13 @@ nobody needs the historical rows' table data:
 | `orders_open_tables_idx` | `010_dine_in.sql` | Partial index for the floor plan's open tables |
 | `'dine_in'` in `orders_channel_check` | `010_dine_in.sql` | The channel value |
 
-Nothing reads or writes the four columns any more: `createOrder` no longer
+Nothing in the app writes the four columns any more: `createOrder` no longer
 inserts them (they take their defaults, NULL / false) and the order read path
 no longer selects them.
+
+**`is_addon` must not be dropped.** The daily report
+(`src/lib/reports/daily.ts`) selects it for every day's report, so dropping the
+column makes every report fail. Change that query first.
 
 **`'dine_in'` must stay in `orders_channel_check` for as long as any row
 carries it.** Historical dine-in orders are still read and shown: the code
