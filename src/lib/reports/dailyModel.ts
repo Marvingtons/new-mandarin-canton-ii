@@ -512,12 +512,6 @@ export function formatClock(iso: string, timezone: string): string {
   return `${get("hour")}:${get("minute")}${get("dayPeriod").toLowerCase().startsWith("p") ? "p" : "a"}`;
 }
 
-/** "11a", "12p", "1p": an hour bucket's label. */
-export function formatHour(hour: number): string {
-  const h12 = hour % 12 === 0 ? 12 : hour % 12;
-  return `${h12}${hour < 12 ? "a" : "p"}`;
-}
-
 /** "Sun 22 Nov 2026" for a YYYY-MM-DD business date. */
 export function formatBusinessDate(date: string): string {
   const [y, m, d] = date.split("-").map((n) => Number.parseInt(n, 10));
