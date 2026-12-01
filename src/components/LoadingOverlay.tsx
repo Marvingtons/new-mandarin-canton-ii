@@ -233,6 +233,17 @@ function whenPrimaryHasFrame(graceMs: number): Promise<void> {
   });
 }
 
+/**
+ * The ink page ground ends when the curtain starts to lift, or when a
+ * route change unmounts it early. Under the curtain either way.
+ */
+function useInkGround(covering: boolean): void {
+  useEffect(() => {
+    if (!covering) return;
+    return () => document.documentElement.removeAttribute(INTRO_COVER_ATTR);
+  }, [covering]);
+}
+
 export default function LoadingOverlay() {
   // introWillPlay() already answers "homepage, not seen this session", but
   // it reads location once and memoises. usePathname is what makes a
@@ -276,12 +287,7 @@ export default function LoadingOverlay() {
     }
   }, [active]);
 
-  // The ink page ground ends when the curtain starts to lift, or when a
-  // route change unmounts it early. Under the curtain either way.
-  useEffect(() => {
-    if (!active || phase !== "in") return;
-    return () => document.documentElement.removeAttribute(INTRO_COVER_ATTR);
-  }, [active, phase]);
+  useInkGround(active && phase === "in");
 
   // Scroll lock, for exactly as long as the overlay is up.
   //
