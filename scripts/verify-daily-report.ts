@@ -82,6 +82,7 @@ interface Mods {
   dish: typeof import("../src/lib/menu/dishKey");
   catalog: typeof import("../src/lib/menu/catalog");
   print: { POST: (r: Request) => Promise<Response> };
+  repo: typeof import("../src/lib/orders/repository");
 }
 
 let seq = 0;
@@ -283,6 +284,73 @@ async function s1_handWorkedDay(m: Mods): Promise<void> {
     { tenantId: TENANT, businessDate: SAT, timezone: TIMEZONE, familyItemIds: m.model.familyDinnerItemIds() },
   );
   eq("SQL = reference model, the whole report", r, model);
+}
+
+/* ---------------------------------- 1b. a cancel that History now shows -- */
+
+/**
+ * History lists cancelled orders, struck through, with who cancelled and
+ * when (migration 021). DISPLAY ONLY: this proves the report did not move.
+ * Two orders are cancelled through the board's own cancelOrder (one of them
+ * after it was completed), so cancelled_at and cancel_reason are written as
+ * in production, and on every scope ORDERS and TOTALS are exactly the sum of
+ * the orders that were not cancelled, worked out here from the rows.
+ */
+async function s1b_cancelledThroughTheBoard(m: Mods): Promise<void> {
+  console.log("\n1b. a day with cancels: totals are the non-cancelled sum, every scope");
+  const tenant = "cancel-day";
+  const day = "2026-11-28";
+  const rows: Array<[ReportOrderRow, boolean]> = [
+    [{ channel: "web", status: "PRINTED", createdAt: at(m, day, "11:10"), items: [line("egg-roll", 4, 250)], totals: totals(1000, 88) }, false],
+    [{ channel: "web", status: "COMPLETED", createdAt: at(m, day, "12:00"), items: [line("orange-chicken", 2, 1000)], totals: totals(2000, 175) }, false],
+    [{ channel: "phone", status: "COMPLETED", createdAt: at(m, day, "12:20"), items: [line("fried-rice", 2, 1500)], totals: totals(3000, 263) }, false],
+    [{ channel: "walk_in", status: "ACCEPTED", createdAt: at(m, day, "13:05"), items: [line("chow-mein", 1, 1500)], totals: totals(1500, 131) }, false],
+    // To be cancelled: a printed web order, and a phone order already completed.
+    [{ channel: "web", status: "PRINTED", createdAt: at(m, day, "13:30"), items: [line("honey-walnut-shrimp", 1, 1700)], totals: totals(1700, 149) }, true],
+    [{ channel: "phone", status: "COMPLETED", createdAt: at(m, day, "14:15"), items: [line("egg-roll", 10, 250)], totals: totals(2500, 219) }, true],
+  ];
+  const before = seq;
+  for (const [row] of rows) await insertRow(m, tenant, day, row);
+  for (let i = 0; i < rows.length; i++) {
+    if (!rows[i][1]) continue;
+    const number = `R-${String(before + i + 1).padStart(4, "0")}`;
+    const { rows: found } = await m.pool.ordersPool().query(
+      "select id from orders where tenant_id = $1 and order_number = $2", [tenant, number],
+    );
+    const cancelled = await m.repo.cancelOrder(tenant, Number(found[0].id), "customer called to cancel", "manager-pin");
+    check(`${number} cancelled through the board path`, cancelled?.status === "CANCELLED");
+    check(`  and its cancel record is stored (actor, time, reason)`,
+      cancelled?.cancelledBy === "manager-pin" && typeof cancelled?.cancelledAt === "string" &&
+        cancelled?.cancelReason === "customer called to cancel");
+  }
+
+  const stored = (await m.pool.ordersPool().query(
+    "select status, channel, totals from orders where tenant_id = $1 and business_date = $2::date",
+    [tenant, day],
+  )).rows as Array<{ status: string; channel: string; totals: { subtotalCents: number; taxCents: number; totalCents: number } }>;
+  check("the day holds two cancelled orders", stored.filter((r) => r.status === "CANCELLED").length === 2);
+
+  const inScope = (which: "all" | "online" | "store", channel: string) =>
+    which === "all" || (which === "online") === (channel === "web");
+  for (const which of ["all", "online", "store"] as const) {
+    const live = stored.filter((r) => r.status !== "CANCELLED" && inScope(which, r.channel));
+    const voids = stored.filter((r) => r.status === "CANCELLED" && inScope(which, r.channel));
+    const sum = (list: typeof stored, k: "subtotalCents" | "taxCents" | "totalCents") =>
+      list.reduce((n, r) => n + r.totals[k], 0);
+    const r = await m.daily.readDailyReport({
+      tenantId: tenant, businessDate: day, timezone: TIMEZONE, ...(which === "all" ? {} : { channels: which }),
+    });
+    const column = r.columns[which];
+    eq(`scope ${which}: TOTALS = the non-cancelled sum (count, subtotal, tax, total)`,
+      [column.count, column.subtotalCents + column.chargesCents, column.taxCents, column.totalCents],
+      [live.length, sum(live, "subtotalCents"), sum(live, "taxCents"), sum(live, "totalCents")]);
+    const channelTotal = m.model.REPORT_CHANNELS.reduce((n, c) => n + r.channels[c].totalCents, 0);
+    const channelCount = m.model.REPORT_CHANNELS.reduce((n, c) => n + r.channels[c].count, 0);
+    eq(`scope ${which}: ORDERS rows sum to the non-cancelled sum`, [channelCount, channelTotal], [live.length, sum(live, "totalCents")]);
+    eq(`scope ${which}: the cancels are only in NOT INCLUDED Cancelled`,
+      [r.cancelled.count, r.cancelled.totalCents], [voids.length, sum(voids, "totalCents")]);
+    eq(`scope ${which}: invariants hold`, m.model.reportProblems(r), []);
+  }
 }
 
 /* ------------------------------------------------------- 2. SQL = model -- */
@@ -731,10 +799,12 @@ async function main(): Promise<void> {
     render: await import("../src/lib/ticket/report"),
     dish: await import("../src/lib/menu/dishKey"),
     catalog: await import("../src/lib/menu/catalog"),
+    repo: await import("../src/lib/orders/repository"),
   };
 
   try {
     await s1_handWorkedDay(m);
+    await s1b_cancelledThroughTheBoard(m);
     await s2_fixtureDays(m);
     await s3b_topByDish(m);
     await s3c_discounts(m);

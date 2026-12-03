@@ -14,6 +14,7 @@ import { discountCentsOf } from "@/lib/orders/discount";
 import { ChannelBadge, PrintedOnBadge, StationBadge, StatusPill } from "@/components/kitchen/ui/Badges";
 import { laneOf, printedOn } from "@/lib/kitchen/lane";
 import ui from "@/components/kitchen/ui/ui.module.css";
+import CancelRecord, { CancelledChip } from "@/components/kitchen/CancelRecord";
 
 /**
  * ONE ORDER, whichever door it came in by. A web order and a counter order
@@ -71,6 +72,11 @@ function OrderCard({
   const cancelled = order.status === "CANCELLED";
   const done = order.status === "COMPLETED" || cancelled;
   const onBoard = variant === "board";
+  // History's cancelled card: void at a glance, nothing hidden. Number,
+  // customer, dishes and total struck through, the whole card muted and flat
+  // (no shadow); the amount stays readable. No red: kitchen-design.md.
+  const voided = cancelled && variant === "history";
+  const strike = voided ? "line-through decoration-staff-soft" : "";
 
   const fetchCount = order.fetchCount ?? 0;
   const deliveryCount = order.deliveryCount ?? 0;
@@ -107,7 +113,8 @@ function OrderCard({
       tabIndex={onBoard ? -1 : undefined}
       onPointerDown={() => onSelect(order.id)}
       onFocus={() => onSelect(order.id)}
-      className={`${ui.card} flex flex-col overflow-hidden outline-none transition-shadow ${
+      data-voided={voided || undefined}
+      className={`${voided ? "rounded-staff-card bg-staff-panel text-staff-soft" : ui.card} flex flex-col overflow-hidden outline-none transition-shadow ${
         failed
           ? "shadow-[inset_0_0_0_2px_var(--color-staff-brand),var(--shadow-staff-card)]"
           : fresh
@@ -120,14 +127,14 @@ function OrderCard({
       {/* ---- who, where, when: read first ---- */}
       <div className="flex items-start justify-between gap-4 px-5 pt-4 pb-3">
         <div className="min-w-0">
-          <h3 id={headingId} className="text-staff-display leading-none font-bold tracking-tight whitespace-nowrap">
+          <h3 id={headingId} className={`text-staff-display leading-none font-bold tracking-tight whitespace-nowrap ${strike}`}>
             {order.orderNumber}
           </h3>
           <div className="mt-3 flex flex-wrap items-center gap-1.5">
             <StationBadge station={laneOf(order)} />
             <ChannelBadge channel={order.channel} />
             <PrintedOnBadge station={printedOn(order)} />
-            <StatusPill status={order.status} />
+            {voided ? <CancelledChip /> : <StatusPill status={order.status} />}
             {discountCentsOf(order.totals) > 0 && (
               <span data-discount-chip className={`${ui.pill} bg-staff-sunken text-staff-ink`}>
                 {t("board.discountChip")}
@@ -182,7 +189,7 @@ function OrderCard({
 
       {/* ---- customer ---- */}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-5 pb-3 text-staff-body">
-        <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <span className={`flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 ${strike}`}>
           {/* A POS order may have no name; then the phone stands alone. */}
           {order.customer.name.trim() && (
             <span className="flex items-center gap-1.5 font-semibold">
@@ -203,6 +210,8 @@ function OrderCard({
         </span>
         <span className="text-staff-caption text-staff-soft">{t("card.items", { n: itemCount })}</span>
       </div>
+
+      {voided && <CancelRecord order={order} timezone={timezone} className="px-5 pb-3" />}
 
       {/* ---- print trouble, in words ---- */}
       {failed && (
@@ -239,7 +248,7 @@ function OrderCard({
       {/* ---- items ---- */}
       <ul className="flex-1 divide-y divide-staff-line border-t border-staff-line px-5">
         {order.items.map((line, index) => (
-          <li key={`${line.itemId}-${index}`} className="flex gap-3 py-3">
+          <li key={`${line.itemId}-${index}`} data-void-strike={voided || undefined} className={`flex gap-3 py-3 ${strike}`}>
             <span className="flex h-9 min-w-9 shrink-0 items-center justify-center rounded-staff-tag bg-staff-ink px-2 text-staff-body font-bold text-staff-panel">
               {line.quantity}
             </span>
@@ -287,7 +296,7 @@ function OrderCard({
       <div className="flex flex-col gap-1 border-t border-staff-line bg-staff-bg px-5 py-3 text-staff-body">
         <div className="flex items-baseline justify-between gap-4">
           <span className="text-staff-soft">{t("pos.payAtCounter")}</span>
-          <span className="font-bold">{formatCents(order.totals.totalCents)}</span>
+          <span data-void-total={voided || undefined} className={`font-bold ${strike}`}>{formatCents(order.totals.totalCents)}</span>
         </div>
         {order.paymentNote && (
           <div className="text-staff-caption text-staff-soft">

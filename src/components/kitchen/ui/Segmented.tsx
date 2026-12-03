@@ -26,7 +26,8 @@ export default function Segmented<T extends string>({
   /** Names the group for assistive tech. */
   label: string;
   options: SegmentOption<T>[];
-  value: T;
+  /** null: none chosen (History opened from a link no chip matches). */
+  value: T | null;
   onChange: (value: T) => void;
   className?: string;
 }) {

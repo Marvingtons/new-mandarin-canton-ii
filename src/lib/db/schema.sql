@@ -560,6 +560,12 @@ alter table order_change_tickets enable row level security;
 -- or cancelled and then undone.
 alter table orders add column if not exists cancelled_by text;
 
+-- 021: when a cancel happened and the reason typed with it, for History.
+-- done_at is not it (a completed-then-cancelled order keeps its completion
+-- time there). NULL when not cancelled, cancelled before 021, or undone.
+alter table orders add column if not exists cancelled_at timestamptz;
+alter table orders add column if not exists cancel_reason text;
+
 -- Wrong CANCEL_PIN attempts, per board session (a hash of the kitchen cookie,
 -- never the cookie). 5 inside 10 minutes locks that tablet's cancel for 60s.
 -- In Postgres, not in memory, so every Worker isolate sees the same count.

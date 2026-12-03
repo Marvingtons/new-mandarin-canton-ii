@@ -5,15 +5,17 @@ import { formatCents } from "@/lib/money";
 import { formatPickupTime } from "@/lib/orders/businessDate";
 import { formatPhoneNational } from "@/lib/phone";
 import {
+  HISTORY_STATUS_FILTERS,
+  filterForStatuses,
   historySearchParams,
   presetRange,
+  statusesForFilter,
   type HistoryPage,
   type HistoryQuery,
   type RangePreset,
 } from "@/lib/orders/history";
 import {
   LIVE_CHANNELS,
-  ORDER_STATUSES,
   type OrderChannel,
   type OrderStatus,
 } from "@/lib/orders/types";
@@ -31,6 +33,7 @@ import Segmented from "@/components/kitchen/ui/Segmented";
 import { Skeleton } from "@/components/kitchen/ui/Skeleton";
 import ui from "@/components/kitchen/ui/ui.module.css";
 import { useManagerLock } from "@/components/kitchen/ManagerLock";
+import CancelRecord, { CancelledChip } from "@/components/kitchen/CancelRecord";
 
 /**
  * Every previous order: a date range, filters, a search, totals, and a CSV.
@@ -137,6 +140,7 @@ export default function OrderHistory({
   }
 
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
+  const statusFilter = filterForStatuses(statuses);
   const multiDay = range.from !== range.to;
   const dateInput =
     "min-h-12 rounded-staff-control bg-staff-panel px-3 text-staff-body text-staff-ink shadow-[inset_0_0_0_1px_var(--color-staff-line-strong)] outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--color-staff-brand)]";
@@ -157,6 +161,25 @@ export default function OrderHistory({
           <DailyReportButton />
         </div>
       </div>
+
+      {/* 全部 / 已完成 / 已取消: a cancelled order stays in its place by time
+          under All; these only narrow the list. The counts are for the range
+          and the other filters, whatever chip is lit. */}
+      <Segmented
+        label={t("history.filter")}
+        className="mt-4"
+        value={statusFilter}
+        onChange={(f) => {
+          setStatuses(statusesForFilter(f));
+          setPage(1);
+          setExpanded(null);
+        }}
+        options={HISTORY_STATUS_FILTERS.map((f) => ({
+          value: f,
+          label: t(`history.filter.${f}`),
+          count: data?.statusCounts[f],
+        }))}
+      />
 
       {/* ------------------------------------------------ range + filters -- */}
       <div className="mt-4 flex flex-col gap-3">
@@ -225,23 +248,6 @@ export default function OrderHistory({
               ...STATIONS.map((st) => ({ value: st, label: t(`station.${st}`) })),
             ]}
           />
-          <div role="group" aria-label={t("history.status")} className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 text-staff-caption font-semibold text-staff-soft">{t("history.status")}</span>
-            {ORDER_STATUSES.map((s) => (
-              <button
-                key={s}
-                type="button"
-                aria-pressed={statuses.includes(s)}
-                onClick={() => {
-                  setStatuses((v) => toggle(v, s));
-                  setPage(1);
-                }}
-                className={ui.chip}
-              >
-                {t(`status.${s}`)}
-              </button>
-            ))}
-          </div>
           <div role="group" aria-label={t("history.channel")} className="flex flex-wrap items-center gap-1.5">
             <span className="mr-1 text-staff-caption font-semibold text-staff-soft">{t("history.channel")}</span>
             {LIVE_CHANNELS.map((c) => (
@@ -334,22 +340,26 @@ export default function OrderHistory({
             const deliveries = o.deliveryCount ?? 0;
             const multi = (o.fetchCount ?? 0) > 1 || deliveries > 1;
             const itemCount = o.items.reduce((n, l) => n + l.quantity, 0);
+            // Void at a glance, nothing hidden: struck through and muted, the
+            // amount still readable. Never a red fill (docs/kitchen-design.md).
+            const voided = o.status === "CANCELLED";
+            const strike = voided ? "line-through decoration-staff-soft" : "";
             return (
-              <li key={o.id}>
+              <li key={o.id} data-history-order={o.id} data-status={o.status}>
                 <button
                   type="button"
                   aria-expanded={open}
                   onClick={() => setExpanded(open ? null : o.id)}
                   className={`grid min-h-14 w-full grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-1.5 px-4 py-3 text-left transition-colors hover:bg-staff-bg ${columns} ${
                     open ? "bg-staff-bg" : ""
-                  }`}
+                  } ${voided ? "text-staff-soft" : ""}`}
                 >
-                  <span className="text-staff-title font-bold">{o.orderNumber}</span>
+                  <span data-void-strike={voided || undefined} className={`text-staff-title font-bold ${strike}`}>{o.orderNumber}</span>
                   <span className="text-staff-body text-staff-soft">
                     {multiDay ? `${o.businessDate.slice(5)} ` : ""}
                     {formatPickupTime(o.createdAt, timezone)}
                   </span>
-                  <span className="col-span-3 min-w-0 xl:col-span-1">
+                  <span data-void-strike={voided || undefined} className={`col-span-3 min-w-0 xl:col-span-1 ${strike}`}>
                     {/* A historical dine_in row shows its stored name ("Table 4") like any other. */}
                     {o.customer.name.trim() && <span className="block truncate text-staff-body font-medium">{o.customer.name}</span>}
                     <span className="block truncate text-staff-caption text-staff-soft">
@@ -361,18 +371,12 @@ export default function OrderHistory({
                     <ChannelBadge channel={o.channel} />
                     <PrintedOnBadge station={printedOn(o)} />
                   </span>
-                  <span className="text-staff-body text-staff-soft">{t("history.itemsCount", { n: itemCount })}</span>
-                  <span className={`text-right text-staff-body font-semibold ${o.status === "CANCELLED" ? "text-staff-soft line-through" : ""}`}>
+                  <span className={`text-staff-body text-staff-soft ${strike}`}>{t("history.itemsCount", { n: itemCount })}</span>
+                  <span data-void-total={voided || undefined} className={`text-right text-staff-body font-semibold ${voided ? `text-staff-soft ${strike}` : ""}`}>
                     {formatCents(o.totals.totalCents)}
                   </span>
                   <span className="flex flex-wrap items-center gap-1">
-                    <StatusPill status={o.status} />
-                    {/* Who authorised the cancel (migration 019). */}
-                    {o.status === "CANCELLED" && o.cancelledBy === "manager-pin" && (
-                      <span data-cancelled-by="manager-pin" className={`${ui.pill} bg-staff-sunken text-staff-ink`}>
-                        {t("history.cancelledByPin")}
-                      </span>
-                    )}
+                    {voided ? <CancelledChip /> : <StatusPill status={o.status} />}
                   </span>
                   <span className="flex flex-wrap items-center gap-1 text-staff-caption text-staff-soft">
                     {deliveries > 0 && t("history.sent", { n: deliveries })}
@@ -388,6 +392,8 @@ export default function OrderHistory({
                       </span>
                     )}
                   </span>
+                  {/* Who cancelled it and when (migrations 019, 021). */}
+                  {voided && <CancelRecord order={o} timezone={timezone} className="col-span-full" />}
                 </button>
                 {open && (
                   <div className="border-t border-staff-line bg-staff-bg px-4 py-4">

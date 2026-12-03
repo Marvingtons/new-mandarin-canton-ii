@@ -153,8 +153,49 @@ export interface HistorySummary {
   byChannel: Record<OrderChannel, { orderCount: number; salesCents: number }>;
 }
 
+/* ------------------------------------------------------ status chips -- */
+
+/**
+ * The chips at the top of History: 全部 All, 已完成 Done, 已取消 Cancelled.
+ * A cancelled order is listed in its place by time under All, never dropped;
+ * the chips only narrow the list. Display only: the summary above still
+ * counts a cancelled order as cancelledCount and nothing else.
+ */
+export const HISTORY_STATUS_FILTERS = ["all", "done", "cancelled"] as const;
+export type HistoryStatusFilter = (typeof HISTORY_STATUS_FILTERS)[number];
+
+const FILTER_STATUSES: Record<HistoryStatusFilter, OrderStatus[]> = {
+  all: [],
+  done: ["COMPLETED"],
+  cancelled: ["CANCELLED"],
+};
+
+export function statusesForFilter(filter: HistoryStatusFilter): OrderStatus[] {
+  return FILTER_STATUSES[filter];
+}
+
+/**
+ * The chip a status list is, or null when it is none of them (an old link's
+ * ?status=PRINT_FAILED,QUEUED): then no chip is lit and the list is still
+ * filtered as the link asked, until a chip is pressed.
+ */
+export function filterForStatuses(statuses: readonly OrderStatus[]): HistoryStatusFilter | null {
+  if (statuses.length === 0) return "all";
+  if (statuses.length !== 1) return null;
+  if (statuses[0] === "COMPLETED") return "done";
+  if (statuses[0] === "CANCELLED") return "cancelled";
+  return null;
+}
+
+/**
+ * Rows per chip for the range and the OTHER filters (channel, station,
+ * search), whatever chip is lit, so each count says what pressing it shows.
+ */
+export type HistoryStatusCounts = Record<HistoryStatusFilter, number>;
+
 export interface HistoryPage {
   orders: Order[];
+  statusCounts: HistoryStatusCounts;
   /** Rows matching the filters, across every page. */
   total: number;
   page: number;

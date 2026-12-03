@@ -171,6 +171,8 @@ const ORDER_COLUMNS = `
   done_previous_status,
   done_at,
   cancelled_by,
+  cancelled_at,
+  cancel_reason,
   revision,
   edited_at,
   ticket_revision,
@@ -232,6 +234,8 @@ function mapOrder(row: QueryResultRow): Order {
     donePreviousStatus: isOrderStatus(row.done_previous_status) ? row.done_previous_status : null,
     doneAt: row.done_at == null ? null : (row.done_at as Date).toISOString(),
     cancelledBy: row.cancelled_by == null ? null : String(row.cancelled_by),
+    cancelledAt: row.cancelled_at == null ? null : (row.cancelled_at as Date).toISOString(),
+    cancelReason: row.cancel_reason == null ? null : String(row.cancel_reason),
     revision: row.revision == null ? 0 : Number(row.revision),
     editedAt: row.edited_at == null ? null : (row.edited_at as Date).toISOString(),
     ticketRevision: row.ticket_revision == null ? null : Number(row.ticket_revision),
@@ -2262,7 +2266,7 @@ export async function listRecentlyDone(tenantId: string): Promise<Order[]> {
 export async function undoDone(tenantId: string, orderId: number): Promise<Order | null> {
   const { rows } = await ordersPool().query(
     `update orders set status = done_previous_status, done_previous_status = null,
-        done_at = null, cancelled_by = null, updated_at = now()
+        done_at = null, cancelled_by = null, cancelled_at = null, cancel_reason = null, updated_at = now()
       where tenant_id = $1 and id = $2 and status in ('COMPLETED', 'CANCELLED')
         and done_previous_status in ('QUEUED', 'PRINTED', 'PRINT_FAILED', 'ACCEPTED')
         and done_at > now() - interval '10 minutes'
@@ -2455,6 +2459,8 @@ export async function cancelOrder(
     `update orders
         set status = 'CANCELLED',
             cancelled_by = $4,
+            cancelled_at = now(),
+            cancel_reason = $3::text,
             done_previous_status = case when status not in ('COMPLETED', 'CANCELLED') then status else done_previous_status end,
             done_at = case when status not in ('COMPLETED', 'CANCELLED') then now() else done_at end,
             staff_note = case
@@ -2626,7 +2632,9 @@ export async function listOrders(
 ): Promise<HistoryPage> {
   const where = historyWhere(tenantId, query);
   const offset = (Math.max(1, page) - 1) * HISTORY_PAGE_SIZE;
-  const [list, count, summary] = await Promise.all([
+  // The chips' counts ignore the status filter: each says what it would show.
+  const unfiltered = historyWhere(tenantId, { ...query, statuses: [] });
+  const [list, count, summary, chips] = await Promise.all([
     ordersPool().query(
       `select ${ORDER_COLUMNS},
               coalesce(d.delivery_count, 0) as delivery_count,
@@ -2644,9 +2652,21 @@ export async function listOrders(
       where.params,
     ),
     summarizeOrders(tenantId, query),
+    ordersPool().query(
+      `select count(*)::int as n,
+              count(*) filter (where o.status = 'COMPLETED')::int as done,
+              count(*) filter (where o.status = 'CANCELLED')::int as cancelled
+         from orders o where ${unfiltered.sql}`,
+      unfiltered.params,
+    ),
   ]);
   return {
     orders: list.rows.map(mapActiveOrder),
+    statusCounts: {
+      all: Number(chips.rows[0].n),
+      done: Number(chips.rows[0].done),
+      cancelled: Number(chips.rows[0].cancelled),
+    },
     total: Number(count.rows[0].n),
     page: Math.max(1, page),
     pageSize: HISTORY_PAGE_SIZE,

@@ -314,6 +314,13 @@ export interface Order {
    */
   cancelledBy?: string | null;
   /**
+   * When the cancel was confirmed (migration 021). Null as cancelledBy is,
+   * and on an order cancelled before 021: History then shows no time.
+   */
+  cancelledAt?: string | null;
+  /** The reason typed in the cancel dialog (migration 021), or null. */
+  cancelReason?: string | null;
+  /**
    * 改單 (migration 017). The version the row holds: 0 as placed, +1 per saved
    * edit. Earlier versions are in order_revisions.
    */
