@@ -4,8 +4,8 @@ import { clockLabel, hoursForDay, localNow, type PickupOptions } from "@/lib/ord
  * The "ready around 6:45–6:50 PM" window.
  *
  * Computed ONCE, server-side, at order creation, and stored on the order. The
- * confirmation screen, the kitchen board, the ticket, and the order-ready text
- * all read the stored values — nobody recomputes at render time, because a
+ * confirmation screen and the kitchen board read the stored values (the ticket
+ * stopped printing them on 2026-11-14). Nobody recomputes at render time: a
  * window that drifts every time it is displayed is worse than no window at
  * all. A customer who re-reads their confirmation an hour later must see the
  * same time the kitchen sees.

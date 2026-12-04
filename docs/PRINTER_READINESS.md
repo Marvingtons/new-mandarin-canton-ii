@@ -229,7 +229,7 @@ silently runs daily, which makes a 2-minute unprinted threshold meaningless.
 
 ### B5. `verify:orders` against the real database — **NOT DONE**
 
-[BUILD_STATUS.md:101](./BUILD_STATUS.md#L101) records **40/40 passing**, but
+`BUILD_STATUS.md:101` (removed, see git history) records **40/40 passing**, but
 [verify-orders.ts:7-8](../scripts/verify-orders.ts#L7) shows those ran against
 `embedded-postgres` — a real Postgres binary, but a throwaway local one. The
 script honours an existing `DATABASE_URL` and scopes itself to a unique tenant

@@ -186,11 +186,12 @@ export interface OrderCustomer {
    * ISO-8601, or absent when the order was ASAP and its time was only
    * estimated. Only the ticket reads it: a chosen time prints in a box
    * (取餐時間 PICKUP on a web order, 預訂 SCHEDULED on a store order), an
-   * estimated one prints nothing. The board keeps reading readyFrom/readyTo.
+   * estimated one prints nothing, except that a staff ASAP order prints 盡快
+   * (pickupAsap below). The board keeps reading readyFrom/readyTo.
    *
    * Stored inside the `customer` jsonb column rather than a column of its own,
    * so it needed no migration. Orders written before it existed have no key
-   * and print no time box, which is what an ASAP order prints.
+   * and print no time box, which is what a web ASAP order prints.
    */
   scheduledFor?: string;
   /**
@@ -219,9 +220,9 @@ export interface Order {
   pickupAt: string;
   /**
    * The "ready around 6:45–6:50 PM" window, computed once at order creation
-   * (lib/order/readyWindow.ts) and stored. The confirmation, the kitchen
-   * board, the ticket, and the order-ready text all read THESE — none of them
-   * recomputes, so all four agree and none of them drifts as time passes.
+   * (lib/order/readyWindow.ts) and stored. The confirmation and the kitchen
+   * board read THESE. Neither recomputes, so they agree and do not drift as
+   * time passes. The ticket and the order-ready text do not show them.
    *
    * Null for orders placed before migration 003; readers fall back to
    * pickupAt rather than inventing a window.
