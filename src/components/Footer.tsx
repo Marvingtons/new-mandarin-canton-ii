@@ -4,6 +4,7 @@ import Established from "@/components/Established";
 import HiddenOn from "@/components/HiddenOn";
 import HoursTable from "@/components/HoursTable";
 import LocationMap from "@/components/LocationMap";
+import { ModalorCredit } from "@/components/ModalorCredit";
 import OpenNowChip from "@/components/OpenNowChip";
 import Seal from "@/components/Seal";
 import {
@@ -267,14 +268,15 @@ export default async function Footer() {
           <span aria-hidden="true" className="text-ivory/25">
             ·
           </span>
-          <a
-            href="https://norvix.ai"
-            target="_blank"
-            rel="noopener"
-            className="tap text-ivory/60 transition-colors hover:text-ivory/85"
-          >
-            Website by Norvix
-          </a>
+          {/* The credit fades itself to 0.72 and back to 1 on hover, from
+              whatever colour it inherits. Handing it ivory/85 lands it at
+              ~ivory/61 at rest and ivory/85 on hover: the same two steps as
+              Privacy and Terms beside it. It brings its own 44px height, so
+              the -my pulls that back out of the row's line box the way
+              `tap` does for its neighbours. */}
+          <span className="-my-2.5 flex text-ivory/85">
+            <ModalorCredit mark={false} />
+          </span>
         </p>
       </div>
     </footer>

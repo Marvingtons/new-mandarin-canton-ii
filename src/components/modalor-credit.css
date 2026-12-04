@@ -1,0 +1,70 @@
+.modalor-credit {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  min-height: 44px; /* touch target */
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  opacity: 0.72;
+  transition: opacity 0.25s ease;
+}
+
+.modalor-credit svg {
+  height: 0.78em;
+  width: auto;
+  flex: none;
+  overflow: visible;
+}
+
+.modalor-credit__l,
+.modalor-credit__r {
+  transition: transform 0.35s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+/* Stitched underline, drawn left to right */
+.modalor-credit__text {
+  padding-bottom: 3px;
+  background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 6px)
+    left 100% / 0 1px no-repeat;
+  transition: background-size 0.4s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.modalor-credit:hover,
+.modalor-credit:focus-visible {
+  opacity: 1;
+}
+
+.modalor-credit:hover .modalor-credit__text,
+.modalor-credit:focus-visible .modalor-credit__text {
+  background-size: 100% 1px;
+}
+
+.modalor-credit:hover .modalor-credit__l,
+.modalor-credit:focus-visible .modalor-credit__l {
+  transform: translateX(-7px);
+}
+
+.modalor-credit:hover .modalor-credit__r,
+.modalor-credit:focus-visible .modalor-credit__r {
+  transform: translateX(7px);
+}
+
+.modalor-credit:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 4px;
+  border-radius: 2px;
+}
+
+.modalor-credit:active {
+  opacity: 0.55;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modalor-credit,
+  .modalor-credit__l,
+  .modalor-credit__r,
+  .modalor-credit__text {
+    transition: none;
+  }
+}
