@@ -579,8 +579,17 @@ function drawSetMenu(
   }
   c.space(4);
 
-  const dishes = line.modifiers.filter((m) => m.id !== SURCHARGE_MODIFIER_ID);
-  const extras = line.modifiers.filter((m) => m.id === SURCHARGE_MODIFIER_ID);
+  // The rice is what the set COMES WITH, not a dish the customer ordered. As
+  // a full "×1 炒飯 Fried Rice" row (B-003, 2026-12-10) it read as a second,
+  // separately charged item. It prints as a ● side under the entrée instead,
+  // exactly as an à la carte entrée prints its included rice, so the set's
+  // one price on the tag is visibly the whole of it.
+  const dishes = line.modifiers.filter(
+    (m) => m.id !== SURCHARGE_MODIFIER_ID && !RICE_MODIFIER_IDS.has(m.id),
+  );
+  const extras = line.modifiers.filter(
+    (m) => RICE_MODIFIER_IDS.has(m.id) || m.id === SURCHARGE_MODIFIER_ID,
+  );
   for (const [i, dish] of dishes.entries()) {
     if (i > 0) c.space(SET_DISH_GAP);
     drawDishRow(

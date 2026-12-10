@@ -44,9 +44,14 @@ async function main(): Promise<void> {
       const texts = lines.map((l) => l.text);
       const label = `${name} ${roles[copyIndex]}`;
 
-      for (const zh of ["炒飯", "椒鹽雞翼", "杏仁雞", "白飯"]) {
+      for (const zh of ["椒鹽雞翼", "杏仁雞"]) {
         const hit = lines.find((l) => l.text === zh);
         if (hit && hit.size !== 40) bad.push(`${label}: ${zh} printed at ${hit.size}px, not 40`);
+      }
+      // The set's rice is a ● side under its entrée (2026-12-10), never a
+      // dish row of its own: a customer reading "×1 炒飯" took it for a charge.
+      for (const zh of ["炒飯", "白飯"]) {
+        if (lines.some((l) => l.text === zh)) bad.push(`${label}: ${zh} printed as a dish row, want a ● side`);
       }
       const tag = lines.find((l) => l.text.includes("午市套餐"));
       if (!tag) bad.push(`${label}: no 午市套餐 set tag`);
