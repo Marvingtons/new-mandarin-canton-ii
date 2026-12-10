@@ -14,7 +14,7 @@
 
 import { taxCents } from "../../src/lib/money";
 import { resolveOrderLine } from "../../src/lib/orders/lines";
-import { RICE_FRIED_ID } from "../../src/lib/menu/rice";
+import { RICE_FRIED_ID, RICE_STEAMED_ID } from "../../src/lib/menu/rice";
 import { PREP_STEAMED_ID } from "../../src/lib/menu/preparation";
 import type { MenuItem } from "../../src/lib/menu/types";
 import type { Order, OrderChannel, OrderLine, OrderStatus } from "../../src/lib/orders/types";
@@ -611,6 +611,56 @@ export async function notesOrder(): Promise<Order> {
     totals: totalsFor(lines),
     customer: { name: "", phone: "+16195550101" },
   };
+}
+
+/**
+ * The set-menu ticket the 2026-12-09 layout was judged on: B-018, a phone
+ * order for ASAP pickup, one $16.25 Lunch Special with 炒飯 Fried Rice and
+ * 椒鹽雞翼 Salt Pepper Chicken Wings. $16.25 + $1.42 tax = $17.67.
+ */
+export async function lunchSpecialOrder(): Promise<Order> {
+  const all = await catalogueItems();
+  const lunch = all.find((i) => i.id === "combo-lunch-16-25");
+  if (!lunch) throw new Error('set-menu fixture: catalogue has no "combo-lunch-16-25"');
+  const lines = [
+    resolveOrderLine(lunch, lunch.sizes?.[0]?.id ?? "regular", [RICE_FRIED_ID, "salt-pepper-chicken-wings"], 1),
+  ];
+  // Wednesday 9 Dec 2026, 12:10 PM in Los Angeles (UTC-8).
+  const placed = "2026-12-09T20:10:00.000Z";
+  return {
+    ...fixtureOrder(),
+    orderNumber: "B-018",
+    channel: "phone",
+    station: "store",
+    items: lines,
+    totals: totalsFor(lines),
+    customer: { name: "", phone: "+16196340518", pickupAsap: true },
+    createdAt: placed,
+    updatedAt: placed,
+    phoneVerifiedAt: placed,
+  };
+}
+
+/**
+ * A regular dish next to a set menu, so the two can be compared on one
+ * ticket: 陳皮雞 with fried rice, then a $15.75 Lunch Special.
+ */
+export async function setMenuMixedOrder(): Promise<Order> {
+  const all = await catalogueItems();
+  const byId = new Map(all.map((i) => [i.id, i]));
+  const item = (id: string) => {
+    const found = byId.get(id);
+    if (!found) throw new Error(`set-menu fixture: catalogue has no item "${id}"`);
+    return found;
+  };
+  const chicken = item("orange-flavored-chicken-special");
+  const lunch = item("combo-lunch-15-75");
+  const lines = [
+    resolveOrderLine(chicken, chicken.sizes?.[0]?.id ?? "regular", [RICE_FRIED_ID], 1),
+    resolveOrderLine(lunch, lunch.sizes?.[0]?.id ?? "regular", ["almond-chicken", RICE_STEAMED_ID], 2),
+  ];
+  const base = await lunchSpecialOrder();
+  return { ...base, orderNumber: "B-019", items: lines, totals: totalsFor(lines) };
 }
 
 /* ===================================================== 日結 DAILY REPORT === */

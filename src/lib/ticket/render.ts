@@ -21,6 +21,7 @@ import type { Order, OrderLine } from "@/lib/orders/types";
 import { isDiscountOnlyChange, type ChangedLine, type OrderChangeTicket } from "@/lib/orders/revisionDiff";
 import { discountCentsOf, discountLineLabel } from "@/lib/orders/discount";
 import { SURCHARGE_MODIFIER_ID } from "@/lib/kitchen/customCharge";
+import { RICE_BOTH_ID, RICE_FRIED_ID, RICE_NONE_ID, RICE_STEAMED_ID } from "@/lib/menu/rice";
 
 /**
  * Kitchen ticket renderer: order -> 80mm PNG.
@@ -45,13 +46,16 @@ import { SURCHARGE_MODIFIER_ID } from "@/lib/kitchen/customCharge";
  *   - No hairlines. Every rule is >= 3px so it survives the print head.
  *   - Big type. This is read at arm's length, fast, by someone cooking.
  *
- * ENGLISH-PRIMARY, 中文 UNDER IT. The first revision printed 中文 large with a
- * small English cross-check, plus a loud ⚠ EN wherever a translation was
- * missing — which, with a quarter of the menu translated, was most of the
- * ticket. The catalogue now carries 中文 on every dish, so the marker has no
- * job left and is gone: the English is the primary line, the 中文 sits directly
- * under it, bold and a step larger, and a dish with no 中文 simply prints one
- * line. Missing glyphs are still reported — to the server log, never to paper.
+ * 中文 FIRST, ENGLISH UNDER IT (2026-12-09). Every dish prints its 中文 on one
+ * line, bold and the largest type in the item block, then the English under it
+ * in regular weight, free to wrap. The 中文 is what the wok reads. A dish with
+ * no 中文 prints its English alone, bold. (An earlier revision led with the
+ * English; before that, a ⚠ EN marker flagged every missing translation.)
+ * Missing glyphs are still reported — to the server log, never to paper.
+ *
+ * A SET MENU (a Lunch Special) prints its DISHES, not its name: each chosen
+ * dish is a full-size row with its own ×N badge, and the set's name shrinks to
+ * a small tag above them that carries the price. See drawSetMenu.
  */
 
 /** 80mm at 203dpi. The standard receipt printer raster width. */
@@ -68,12 +72,33 @@ const QTY_HEIGHT = 48;
 const INDENT = QTY_WIDTH + QTY_GAP;
 
 /**
- * Item name type. English leads; the 中文 under it is bold and a step LARGER
- * (owner, 2026-11-20): at the same pixel size a CJK line reads about half as
- * heavy as bold Latin, and the 中文 is what the wok reads.
+ * Item name type, 中文 first (2026-12-09):
+ *
+ *   NAME_ZH_SIZE  40 bold     the 中文, ONE line, shrunk to fit rather than wrapped
+ *   NAME_EN_SIZE  28 regular  the English under it, wraps freely
+ *   NAME_SIZE     34 bold     the English when there is no 中文 to lead with
+ *
+ * The 中文 never wraps or truncates: if it is wider than its column at 40 it
+ * steps down in 2px steps to NAME_ZH_MIN_SIZE. Only a name still too wide at
+ * the floor (none on the menu is) is allowed to wrap, because a second line
+ * is better than a cut-off dish.
  */
+const NAME_ZH_SIZE = 40;
+const NAME_ZH_MIN_SIZE = 28;
+const NAME_EN_SIZE = 28;
 const NAME_SIZE = 34;
-const NAME_ZH_SIZE = 38;
+const NAME_LINE_HEIGHT = 1.2;
+
+/**
+ * A set menu's own name, as a tag over its dishes: under the 21px 落單 line.
+ * Regular weight is the lightest the ticket font ships (it carries 400 and 700
+ * only), and anything thinner would not survive the thermal head anyway.
+ */
+const SET_TAG_SIZE = 20;
+/** Space between the dishes of one set; the set as a whole ends with 18. */
+const SET_DISH_GAP = 8;
+/** Extra space above a set's tag when an item precedes it: one English line. */
+const SET_GAP_ABOVE = Math.round(NAME_EN_SIZE * NAME_LINE_HEIGHT);
 
 /**
  * The 備註 NOTE box: a small label, and the note itself at dish-name size in
@@ -274,50 +299,61 @@ function sizeChip(line: OrderLine, coverage: Set<number>): string | null {
   return zh ? `【${zh} ${en}】` : `【${en}】`;
 }
 
+/** One name row as drawn, so a REMOVED line can be struck through it. */
+interface NameRow {
+  x: number;
+  y: number;
+  width: number;
+  h: number;
+}
+
 /**
- * One order line.
- *
- *   ×2  Mandarin Special 【餐盤 TRAY】              $49.90
- *       招牌大拼盤
- *       ● 加辣 / Extra Spicy
- *       ┌ 備註 NOTE ─────────────────┐
- *
- * The English name is the primary line and the line total rides its first row,
- * right-aligned in a fixed money column. The 中文 sits directly beneath, bold
- * and a step larger: the kitchen reads that line, so it is not a footnote.
- *
- * `showPrice` is false on the kitchen copy, which takes the money column back
- * and gives the whole width to the name.
+ * Text placed inside a group whose top is `groupTop` on the main canvas,
+ * recording each wrapped line as a NameRow.
  */
-function drawLine(
+function textWithRows(
+  col: Canvas,
+  groupTop: number,
+  text: string,
+  opts: Parameters<Canvas["text"]>[1],
+  rows: NameRow[],
+): void {
+  const before = col.placed.length;
+  const top = groupTop + col.height + (opts.marginTop ?? 0);
+  col.text(text, opts);
+  const lh = opts.size * (opts.lineHeight ?? NAME_LINE_HEIGHT);
+  col.placed.slice(before).forEach((p, i) => {
+    rows.push({ x: p.x, y: top + i * lh, width: p.width, h: lh });
+  });
+}
+
+/** The largest 中文 size, in 2px steps, at which `zh` fits on one line. */
+function zhFitSize(c: Canvas, zh: string, width: number): number {
+  let size = NAME_ZH_SIZE;
+  while (size > NAME_ZH_MIN_SIZE && c.measure(zh, size, 700) > width) size -= 2;
+  return size;
+}
+
+/**
+ * One dish row: the ×N badge, the 中文 on one line, the English under it.
+ *
+ *   ×2  招牌大拼盤                              $49.90
+ *       Mandarin Special 【餐盤 TRAY】
+ *
+ * The line total, when there is one, rides the FIRST row (the 中文),
+ * right-aligned in the fixed money column; the English below it runs the full
+ * width. Shared by a standalone item and by each dish of a set menu, so the two
+ * are the same size by construction.
+ */
+function drawDishRow(
   c: Canvas,
-  line: OrderLine,
-  coverage: Set<number>,
-  showPrice: boolean,
+  dish: { quantity: number; zh: string | null; en: string },
+  priceCents: number | null,
+  rows: NameRow[],
 ): void {
   const column = CONTENT_WIDTH - INDENT;
-  // The money column is reserved on the NAME'S FIRST LINE only; a wrapped name
-  // runs the full width underneath it.
-  const firstLine = showPrice ? column - PRICE_WIDTH - PRICE_GAP : column;
-
-  // The preparation choice (steamed vs fried rice on #116) IS the dish: the
-  // menu name is a "Fried/Steamed" either/or the customer just resolved, so the
-  // resolved rice prints ON the item line and is lifted out of the ● side loop
-  // below. Any OTHER modifiers still print beneath as sides. This is the whole
-  // reason it is modelled as the item's own preparation and not the entrée rice
-  // side — see lib/menu/preparation.ts.
-  const prep = line.modifiers.find((m) => isPreparationModifierId(m.id)) ?? null;
-  const sideModifiers = prep
-    ? line.modifiers.filter((m) => m.id !== prep.id)
-    : line.modifiers;
-
-  const chip = sizeChip(line, coverage);
-  const nameEn = chip
-    ? `${prep ? prep.nameEn : line.nameEn} ${chip}`
-    : prep
-      ? prep.nameEn
-      : line.nameEn;
-  const nameZh = zhIfPrintable(prep ? prep.nameZh : line.nameZh, coverage);
+  // The money column is reserved on the name's FIRST line only.
+  const firstLine = priceCents !== null ? column - PRICE_WIDTH - PRICE_GAP : column;
 
   // The badge and the name sit on one row, so the row's height is whichever is
   // taller — a two-line name pushes the row, a short one leaves the badge's
@@ -325,7 +361,7 @@ function drawLine(
   const rowTop = c.height;
   c.rect(0, rowTop, QTY_WIDTH, QTY_HEIGHT);
   c.place(0, rowTop + 4, QTY_WIDTH, (badge) => {
-    badge.text(`×${line.quantity}`, {
+    badge.text(`×${dish.quantity}`, {
       size: 34,
       weight: 700,
       color: WHITE,
@@ -333,41 +369,79 @@ function drawLine(
     });
   });
 
+  const firstSize = dish.zh ? zhFitSize(c, dish.zh, firstLine) : NAME_SIZE;
   const nameHeight = c.group(INDENT, column, (col) => {
-    col.text(nameEn, {
-      size: NAME_SIZE,
-      weight: 700,
-      lineHeight: 1.2,
-      firstLineMaxWidth: firstLine,
-    });
-    if (nameZh) {
-      col.text(nameZh, { size: NAME_ZH_SIZE, weight: 700, lineHeight: 1.2, marginTop: 2 });
+    if (dish.zh) {
+      textWithRows(col, rowTop, dish.zh, {
+        size: firstSize,
+        weight: 700,
+        lineHeight: NAME_LINE_HEIGHT,
+        firstLineMaxWidth: firstLine,
+      }, rows);
+      textWithRows(col, rowTop, dish.en, {
+        size: NAME_EN_SIZE,
+        weight: 400,
+        lineHeight: NAME_LINE_HEIGHT,
+        marginTop: 2,
+      }, rows);
+    } else {
+      textWithRows(col, rowTop, dish.en, {
+        size: NAME_SIZE,
+        weight: 700,
+        lineHeight: NAME_LINE_HEIGHT,
+        firstLineMaxWidth: firstLine,
+      }, rows);
     }
   });
   if (nameHeight < QTY_HEIGHT) c.space(QTY_HEIGHT - nameHeight);
 
-  // The line total, on the name's own first row, vertically centred against
-  // that row's line box so the two read as one line.
-  //
   // `lineCents` IS qty × unit: resolveLinePrice does that multiplication in
   // integer cents, once, at order time, and stores the result — which is also
   // the number that was summed into the subtotal below. Multiplying again here
   // would be the same arithmetic on a good row and a column that does not add
-  // up to its own subtotal on a hand-written one. ticket:sample asserts both:
-  // that the column sums to the printed subtotal, and that stored lineCents
-  // really is quantity × unitCents on every catalogue-built order.
-  if (showPrice) {
-    const drop = ((NAME_SIZE - PRICE_SIZE) * 1.2) / 2;
+  // up to its own subtotal on a hand-written one. ticket:sample asserts both.
+  if (priceCents !== null) {
+    const drop = ((firstSize - PRICE_SIZE) * NAME_LINE_HEIGHT) / 2;
     c.place(CONTENT_WIDTH - PRICE_WIDTH, rowTop + drop, PRICE_WIDTH, (money) => {
-      money.text(formatCents(line.lineCents), {
+      money.text(formatCents(priceCents), {
         size: PRICE_SIZE,
         weight: 700,
         align: "right",
       });
     });
   }
+}
 
-  for (const [i, mod] of sideModifiers.entries()) {
+/**
+ * Side line type (2026-12-09): "● 炒飯" in bold at 32, then the English after it
+ * on the same baseline at 24 regular. Indented under the dish and led by the
+ * bullet, so it still reads as part of the dish above and not as an item of
+ * its own; its 中文 is a step under the dish's 40. The 中文 follows the dish
+ * rule: one line, shrunk to fit, never wrapped or cut.
+ */
+const SIDE_ZH_SIZE = 32;
+const SIDE_ZH_MIN_SIZE = 24;
+const SIDE_EN_SIZE = 24;
+/**
+ * A side with no 中文 prints its English alone, bold, at the bilingual line's
+ * English size: never larger than a side that has 中文 ("No onions" must not
+ * outshout "● 炒飯 Fried Rice").
+ */
+const SIDE_EN_ONLY_SIZE = SIDE_EN_SIZE;
+const SIDE_LINE_HEIGHT = 1.25;
+const SIDE_GAP = 10;
+/** Narrower than this beside the 中文, and the English drops to its own line. */
+const SIDE_EN_MIN_WIDTH = 140;
+
+/** ● side lines: what a dish comes with, and a POS surcharge's amount. */
+function drawSides(
+  c: Canvas,
+  mods: OrderLine["modifiers"],
+  coverage: Set<number>,
+  showPrice: boolean,
+): void {
+  const column = CONTENT_WIDTH - INDENT;
+  for (const [i, mod] of mods.entries()) {
     const zh = zhIfPrintable(mod.nameZh, coverage);
     // A POS surcharge (加價) says what it added, on the copy that shows money;
     // the line total above already includes it.
@@ -375,26 +449,205 @@ function drawLine(
       showPrice && mod.id === SURCHARGE_MODIFIER_ID && mod.priceCents > 0
         ? ` +${formatCents(mod.priceCents)}`
         : "";
-    c.text(zh ? `● ${zh} / ${mod.nameEn}${added}` : `● ${mod.nameEn}${added}`, {
-      size: 26,
-      lineHeight: 1.35,
-      x: INDENT,
-      maxWidth: column,
-      marginTop: i === 0 ? 5 : 0,
+    const en = `${mod.nameEn}${added}`;
+    if (i === 0) c.space(5);
+
+    if (!zh) {
+      c.text(`● ${en}`, {
+        size: SIDE_EN_ONLY_SIZE,
+        weight: 700,
+        lineHeight: SIDE_LINE_HEIGHT,
+        x: INDENT,
+        maxWidth: column,
+      });
+      continue;
+    }
+
+    const lead = `● ${zh}`;
+    let size = SIDE_ZH_SIZE;
+    while (size > SIDE_ZH_MIN_SIZE && c.measure(lead, size, 700) > column) size -= 2;
+    const top = c.height;
+    c.text(lead, { size, weight: 700, lineHeight: SIDE_LINE_HEIGHT, x: INDENT, maxWidth: column });
+    const zhBox = c.height - top;
+
+    const enX = INDENT + c.measure(lead, size, 700) + SIDE_GAP;
+    const enWidth = CONTENT_WIDTH - enX;
+    if (enWidth >= SIDE_EN_MIN_WIDTH) {
+      // Same baseline as the 中文; a long English wraps under itself.
+      const dy = c.baseline(size, SIDE_LINE_HEIGHT) - c.baseline(SIDE_EN_SIZE, SIDE_LINE_HEIGHT);
+      const enHeight = c.place(enX, top + dy, enWidth, (col) => {
+        col.text(en, { size: SIDE_EN_SIZE, weight: 400, lineHeight: SIDE_LINE_HEIGHT });
+      });
+      if (dy + enHeight > zhBox) c.space(dy + enHeight - zhBox);
+    } else {
+      c.text(en, {
+        size: SIDE_EN_SIZE,
+        lineHeight: SIDE_LINE_HEIGHT,
+        x: INDENT + c.measure("● ", size, 700),
+        maxWidth: column - c.measure("● ", size, 700),
+      });
+    }
+  }
+}
+
+function drawNote(c: Canvas, note: string | undefined): void {
+  if (!note) return;
+  c.box(
+    { x: INDENT, width: CONTENT_WIDTH - INDENT, border: 3, padding: 8, marginTop: 8 },
+    (box) => {
+      box.text(`${L.note} NOTE`, { size: NOTE_LABEL_SIZE, weight: 700 });
+      box.text(note, { size: NOTE_SIZE, weight: 700, lineHeight: 1.25 });
+    },
+  );
+}
+
+/** The rice choice: a component of a set, but never what makes a line one. */
+const RICE_MODIFIER_IDS = new Set([RICE_STEAMED_ID, RICE_FRIED_ID, RICE_BOTH_ID, RICE_NONE_ID]);
+
+/**
+ * A SET MENU: a combo line whose modifiers include a real dish choice.
+ *
+ * Today that is the Lunch Special, whose entrée is a modifier (see
+ * data/combo-items.ts). Family and Big Family dinners are combos too, but
+ * their only modifier is the rice: their dishes are fixed by the set's NAME,
+ * so dropping the name would leave the kitchen a ticket that says "Steamed
+ * Rice". They keep the ordinary layout, and become set menus here on their own
+ * the day they carry dish choices.
+ */
+function isSetMenuLine(line: OrderLine): boolean {
+  return (
+    line.itemId.startsWith("combo-") &&
+    line.modifiers.some(
+      (m) =>
+        !RICE_MODIFIER_IDS.has(m.id) &&
+        m.id !== SURCHARGE_MODIFIER_ID &&
+        !isPreparationModifierId(m.id),
+    )
+  );
+}
+
+/**
+ * A set menu, as the kitchen cooks it (2026-12-09):
+ *
+ *   午市套餐 Lunch Special                        $16.25
+ *   ×1  炒飯
+ *       Fried Rice
+ *   ×1  椒鹽雞翼
+ *       Salt Pepper Chicken Wings
+ *
+ * The set's name was the big line and its dishes were 26px ● bullets under
+ * it, which put the type the wok needs at the size it does not read. Now each
+ * dish is a full-size row (drawDishRow, the same call a standalone item makes)
+ * and the name is a small tag that only says which set, and what it cost.
+ * The price prints ONCE, on the tag, so the money column still adds up.
+ */
+function drawSetMenu(
+  c: Canvas,
+  line: OrderLine,
+  coverage: Set<number>,
+  showPrice: boolean,
+  rows: NameRow[],
+  afterItem: boolean,
+): void {
+  const zh = zhIfPrintable(line.nameZh, coverage);
+  const chip = sizeChip(line, coverage);
+  const tag = [zh, line.nameEn, chip].filter(Boolean).join(" ");
+  const priceWidth = showPrice ? PRICE_WIDTH + PRICE_GAP : 0;
+
+  // A set under another item opens with an English line's worth of air, so
+  // its tag reads as the head of the dishes below, not the tail of the dish
+  // above. The tag-to-first-dish gap stays tight.
+  if (afterItem) c.space(SET_GAP_ABOVE);
+  const top = c.height;
+  c.group(INDENT, CONTENT_WIDTH - INDENT, (col) => {
+    textWithRows(col, top, tag, {
+      size: SET_TAG_SIZE,
+      weight: 400,
+      lineHeight: NAME_LINE_HEIGHT,
+      firstLineMaxWidth: CONTENT_WIDTH - INDENT - priceWidth,
+    }, rows);
+  });
+  if (showPrice) {
+    c.place(CONTENT_WIDTH - PRICE_WIDTH, top, PRICE_WIDTH, (money) => {
+      money.text(formatCents(line.lineCents), {
+        size: SET_TAG_SIZE,
+        weight: 700,
+        lineHeight: NAME_LINE_HEIGHT,
+        align: "right",
+      });
     });
   }
+  c.space(4);
 
-  if (line.specialInstructions) {
-    c.box(
-      { x: INDENT, width: column, border: 3, padding: 8, marginTop: 8 },
-      (note) => {
-        note.text(`${L.note} NOTE`, { size: NOTE_LABEL_SIZE, weight: 700 });
-        note.text(line.specialInstructions as string, { size: NOTE_SIZE, weight: 700, lineHeight: 1.25 });
-      },
+  const dishes = line.modifiers.filter((m) => m.id !== SURCHARGE_MODIFIER_ID);
+  const extras = line.modifiers.filter((m) => m.id === SURCHARGE_MODIFIER_ID);
+  for (const [i, dish] of dishes.entries()) {
+    if (i > 0) c.space(SET_DISH_GAP);
+    drawDishRow(
+      c,
+      { quantity: line.quantity, zh: zhIfPrintable(dish.nameZh, coverage), en: dish.nameEn },
+      null,
+      rows,
     );
   }
+  drawSides(c, extras, coverage, showPrice);
+}
 
+/**
+ * One order line. Returns its name rows, for the strike on a REMOVED line.
+ *
+ *   ×2  招牌大拼盤                              $49.90
+ *       Mandarin Special 【餐盤 TRAY】
+ *       ● 加辣 / Extra Spicy
+ *       ┌ 備註 NOTE ─────────────────┐
+ *
+ * A set menu prints as its dishes instead; see drawSetMenu.
+ *
+ * `showPrice` is false on the kitchen copy, which takes the money column back
+ * and gives the whole width to the name. `afterItem` is true when another item
+ * was drawn just above, in the same block.
+ */
+function drawLine(
+  c: Canvas,
+  line: OrderLine,
+  coverage: Set<number>,
+  showPrice: boolean,
+  afterItem = false,
+): NameRow[] {
+  const rows: NameRow[] = [];
+
+  if (isSetMenuLine(line)) {
+    drawSetMenu(c, line, coverage, showPrice, rows, afterItem);
+  } else {
+    // The preparation choice (steamed vs fried rice on #116) IS the dish: the
+    // menu name is a "Fried/Steamed" either/or the customer just resolved, so
+    // the resolved rice prints ON the item line and is lifted out of the ●
+    // side loop below. Any OTHER modifiers still print beneath as sides. See
+    // lib/menu/preparation.ts.
+    const prep = line.modifiers.find((m) => isPreparationModifierId(m.id)) ?? null;
+    const sideModifiers = prep
+      ? line.modifiers.filter((m) => m.id !== prep.id)
+      : line.modifiers;
+
+    // The size chip rides the English line: 【…】 wraps as one atom.
+    const chip = sizeChip(line, coverage);
+    const baseEn = prep ? prep.nameEn : line.nameEn;
+    drawDishRow(
+      c,
+      {
+        quantity: line.quantity,
+        zh: zhIfPrintable(prep ? prep.nameZh : line.nameZh, coverage),
+        en: chip ? `${baseEn} ${chip}` : baseEn,
+      },
+      showPrice ? line.lineCents : null,
+      rows,
+    );
+    drawSides(c, sideModifiers, coverage, showPrice);
+  }
+
+  drawNote(c, line.specialInstructions);
   c.space(18);
+  return rows;
 }
 
 /** A block heading: "+ 加 ADDED", ruled under so it reads as a section. */
@@ -452,39 +705,28 @@ function drawChangeBlocks(
   const { diff } = change;
   if (diff.added.length > 0) {
     blockHeading(c, "+", L.added, "ADDED", coverage);
-    for (const line of diff.added) drawLine(c, line, coverage, showPrice);
+    for (const [i, line] of diff.added.entries()) drawLine(c, line, coverage, showPrice, i > 0);
   }
   if (diff.removed.length > 0) {
     blockHeading(c, "-", L.removed, "REMOVED", coverage);
-    for (const line of diff.removed) {
-      const top = c.height;
-      const first = c.placed.length;
+    for (const [i, line] of diff.removed.entries()) {
       // Removed lines carry no price: the money is in the new total.
-      drawLine(c, line, coverage, false);
-      /* A heavy strike through the middle of every NAME row (the English
-         rows, then the 中文 under them, laid out top-down from `top` exactly
-         as drawLine stacks them). Sides and notes are left readable. */
-      let y = top;
-      let zhStarted = false;
-      // The ×N badge is placed first, left of the name column: not a name row.
-      for (const placed of c.placed.slice(first).filter((p) => p.x >= INDENT)) {
-        if (placed.size !== NAME_SIZE && placed.size !== NAME_ZH_SIZE) break;
-        if (placed.size === NAME_ZH_SIZE && !zhStarted) {
-          zhStarted = true;
-          y += 2;
-        }
-        const h = placed.size * 1.2;
-        c.rect(placed.x, y + h * 0.52 - 3, placed.width, 6);
-        y += h;
+      const rows = drawLine(c, line, coverage, false, i > 0);
+      /* A heavy strike through the middle of every NAME row — the 中文, the
+         English, and on a set menu its tag and every dish — at the rows
+         drawLine reports. Sides and notes are left readable. */
+      for (const row of rows) {
+        const weight = Math.max(MIN_RULE_PX, Math.round(row.h * 0.12));
+        c.rect(row.x, row.y + row.h * 0.52 - weight / 2, row.width, weight);
       }
     }
   }
   if (diff.changed.length > 0) {
     blockHeading(c, L.changed, "", "CHANGED", coverage);
-    for (const ch of diff.changed) {
+    for (const [i, ch] of diff.changed.entries()) {
       // A note that moved is printed once, as "備註 old → new", not twice.
       const now = ch.fields.includes("note") ? { ...ch.after, specialInstructions: undefined } : ch.after;
-      drawLine(c, now, coverage, false);
+      drawLine(c, now, coverage, false, i > 0);
       c.space(-12);
       for (const move of changeSummary(ch, coverage)) {
         c.box({ x: INDENT, width: CONTENT_WIDTH - INDENT, border: 4, padding: 6, marginTop: 4 }, (b) => {
@@ -811,10 +1053,16 @@ export async function composeTicketSvg(
   } else if (storeOrder && order.customer.pickupAsap) {
     /* A staff order taken as ASAP (盡快): said in words, never as an
        estimated clock time, so nobody reads a promise that was not made.
-       The lighter border keeps it apart from a SCHEDULED box at a glance. */
-    c.box({ border: 4, padding: 10, marginTop: 8 }, (box) => {
-      box.text(`${L.pickup} PICKUP`, { size: 24, weight: 700 });
-      box.text(`${L.asap} ASAP`, { size: 52, weight: 700, lineHeight: 1.1 });
+       ONE PLAIN LINE, no box (2026-12-09): ASAP is the ordinary case and
+       the old 52px box spent a band of paper saying so. The right of the
+       line stays empty on purpose — staff handwrite the price there. A
+       chosen time keeps its big box above. */
+    c.text(`${L.pickupShort} ${L.asap} ASAP`, {
+      size: 24,
+      weight: 700,
+      lineHeight: 1.2,
+      marginTop: 10,
+      marginBottom: 4,
     });
   }
 
@@ -845,13 +1093,13 @@ export async function composeTicketSvg(
        its dishes without a tea in the middle (lib/menu/beverages.ts). The
        lines themselves draw exactly as before. */
     const { food, drinks } = splitBeverages(order.items);
-    for (const line of food) drawLine(c, line, coverage, profile.linePrices);
+    for (const [i, line] of food.entries()) drawLine(c, line, coverage, profile.linePrices, i > 0);
     if (drinks.length > 0) {
       if (food.length > 0) c.rule();
       const zh = zhIfPrintable(L.drinks, coverage);
       c.text(zh ? `${zh} DRINKS` : "DRINKS", { size: 26, weight: 700, marginTop: food.length > 0 ? 8 : 0 });
       c.space(8);
-      for (const line of drinks) drawLine(c, line, coverage, profile.linePrices);
+      for (const [i, line] of drinks.entries()) drawLine(c, line, coverage, profile.linePrices, i > 0);
     }
   }
 

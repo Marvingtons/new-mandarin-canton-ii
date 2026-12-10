@@ -106,6 +106,20 @@ export class Canvas {
     };
   }
 
+  /** Advance width of `text`, so callers can fit a line before placing it. */
+  measure(text: string, size: number, weight: Weight = 400): number {
+    return this.metrics.measure(text, size, weight);
+  }
+
+  /**
+   * Where the baseline sits inside a line box of `size` x `lineHeight`, the
+   * same half-leading model text() draws with. Lets two sizes share a baseline.
+   */
+  baseline(size: number, lineHeight = DEFAULT_LINE_HEIGHT): number {
+    const glyphHeight = (this.metrics.ascent + this.metrics.descent) * size;
+    return (size * lineHeight - glyphHeight) / 2 + this.metrics.ascent * size;
+  }
+
   /** Blank vertical space. */
   space(px: number): void {
     this.cursor += px;

@@ -484,16 +484,16 @@ async function s2_phoneOrderPrints(m: Mods): Promise<void> {
   check("a web ticket keeps its 客人 name line", web.includes("客人 Staff Test"));
   check("a walk-in ticket prints no 客人 name line", !walkIn.some((t) => t.startsWith("客人")));
 
-  // The time box: an ASAP order stores no chosen time and prints 盡快 ASAP
+  // The time box: an ASAP order stores no chosen time and prints 取餐 盡快 ASAP
   // under the phone; a "Scheduled for" time is stored on the customer and
   // prints as 預訂 SCHEDULED, once, right under the phone. The clock is pinned
   // to 2 PM so 5:30 PM is still ahead whenever this runs.
   check("an ASAP phone order stores no scheduledFor, and pickupAsap", order?.customer.scheduledFor === undefined && order?.customer.pickupAsap === true);
   const iAsap = phoneTicket.indexOf("(619) 555-0177");
   check(
-    "an ASAP phone ticket prints 取餐時間 PICKUP / 盡快 ASAP under the phone",
-    phoneTicket[iAsap + 1] === "取餐時間 PICKUP" && phoneTicket[iAsap + 2] === "盡快 ASAP",
-    phoneTicket.slice(iAsap, iAsap + 3).join(" | "),
+    "an ASAP phone ticket prints 取餐 盡快 ASAP, one line, under the phone",
+    phoneTicket[iAsap + 1] === "取餐 盡快 ASAP" && !phoneTicket.includes("取餐時間 PICKUP"),
+    phoneTicket.slice(iAsap, iAsap + 2).join(" | "),
   );
   check("an ASAP phone ticket prints no SCHEDULED box", !phoneTicket.some((t) => /SCHEDULED|預訂/.test(t)));
   // Pinned to 2 PM (with a session minted then) so 5:30 PM is still ahead.

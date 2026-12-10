@@ -62,9 +62,11 @@ export const TICKET_LABELS = {
   stationOnline: "網上",
   stationStore: "店內",
   pickup: "取餐時間",
+  /** The one-line ASAP pickup on a staff order: 取餐 盡快 ASAP. */
+  pickupShort: "取餐",
   /** A store order staff scheduled for a time: 預訂 SCHEDULED 5:30 PM. */
   scheduled: "預訂",
-  /** A staff order taken as ASAP: 取餐時間 PICKUP / 盡快 ASAP. */
+  /** A staff order taken as ASAP: 取餐 盡快 ASAP, one plain line. */
   asap: "盡快",
   note: "備註",
   customer: "客人",
