@@ -237,11 +237,17 @@ async function renderChecks(): Promise<void> {
     "the unresolved menu name printed instead of the chosen rice",
   );
 
-  // 5: the entrée's included rice is a ● side beneath it — the other shape.
+  // 5: the entrée's included rice is a ● side beneath it, the other shape.
+  // A side prints as two runs on one baseline (2026-12-09): "● 炒飯" in bold,
+  // then its English "Fried Rice" beside it. Both must follow the entrée's
+  // own name rows, and the entrée keeps its name (the rice is not inlined).
+  const entree = texts.indexOf("Mongolian Beef");
+  const bullet = texts.indexOf("● 炒飯");
   check(
     "the entrée's fried rice prints as a ● side beneath it",
-    has("● 炒飯 / Fried Rice"),
-    `bullet texts seen: ${texts.filter((t) => t.startsWith("●")).join(" | ")}`,
+    entree >= 0 && bullet > entree && texts[bullet + 1] === "Fried Rice",
+    `bullet texts seen: ${texts.filter((t) => t.startsWith("●")).join(" | ")}; ` +
+      `after the bullet: ${bullet >= 0 ? texts[bullet + 1] : "(none)"}`,
   );
 }
 

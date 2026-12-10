@@ -30,6 +30,12 @@ const steps = [
 const APART = { "verify:print-recurrence": {}, "verify:print-pool-regression": { VERIFY_PORT_OFFSET: "200" }, "verify:printer-pool": {} };
 const live = new Set();
 const started = Date.now();
+/**
+ * Set once a check has failed and the gate is stopping the rest. A check that
+ * closes after this was stopped BY the gate (its test database included), so
+ * it is reported as stopped, not as a second failure with a misleading log.
+ */
+let stopping = false;
 
 function runStep([name, [command, ...args]], env = {}) {
   return new Promise((resolve, reject) => {
@@ -45,6 +51,10 @@ function runStep([name, [command, ...args]], env = {}) {
     child.on("close", (code, signal) => {
       clearTimeout(timer);
       live.delete(child);
+      if (stopping && code !== 0) {
+        console.log(`[gate] stopped ${name} (another check failed)`);
+        return resolve();
+      }
       console.log(`[gate] ${code === 0 ? "pass" : "FAIL"} ${name} (${((Date.now() - t) / 1000).toFixed(1)}s)`);
       if (code === 0) return resolve();
       console.error(out.trimEnd().split("\n").slice(-60).join("\n"));
@@ -59,6 +69,7 @@ const main = async () => {
 try {
   await Promise.all([main(), ...steps.filter(([name]) => APART[name]).map((step) => runStep(step, APART[step[0]]))]);
 } catch (err) {
+  stopping = true;
   // SIGTERM, so a test database stops cleanly; then give it a moment.
   for (const child of live) {
     try {
