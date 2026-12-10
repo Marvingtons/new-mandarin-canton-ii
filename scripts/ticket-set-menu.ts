@@ -55,7 +55,7 @@ async function main(): Promise<void> {
       }
       const tag = lines.find((l) => l.text.includes("午市套餐"));
       if (!tag) bad.push(`${label}: no 午市套餐 set tag`);
-      else if (tag.size > 21) bad.push(`${label}: the set tag is ${tag.size}px, above the 落單 line`);
+      else if (tag.size < 26 || tag.size >= 40) bad.push(`${label}: the set tag is ${tag.size}px, want 26 (readable, under the 40px dish)`);
       if (order.customer.pickupAsap && !texts.includes("取餐 盡快 ASAP")) {
         bad.push(`${label}: no one-line 取餐 盡快 ASAP`);
       }

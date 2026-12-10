@@ -90,11 +90,15 @@ const NAME_SIZE = 34;
 const NAME_LINE_HEIGHT = 1.2;
 
 /**
- * A set menu's own name, as a tag over its dishes: under the 21px 落單 line.
- * Regular weight is the lightest the ticket font ships (it carries 400 and 700
- * only), and anything thinner would not survive the thermal head anyway.
+ * A set menu's own name, as a tag over its dishes. It was 20 regular, under
+ * the 21px 落單 line, and on paper (B-005, 2026-12-10) the owner could not
+ * read which set it was. Now the English dish line's size, bold: a heading
+ * the register reads at arm's length, still clearly smaller than the 40px
+ * dish it heads. 26 is the largest that keeps "午市套餐 Lunch Special" on one line
+ * beside the money column on the register copy.
  */
-const SET_TAG_SIZE = 20;
+const SET_TAG_SIZE = 26;
+const SET_TAG_WEIGHT = 700;
 /** Space between the dishes of one set; the set as a whole ends with 18. */
 const SET_DISH_GAP = 8;
 /** Extra space above a set's tag when an item precedes it: one English line. */
@@ -562,7 +566,7 @@ function drawSetMenu(
   c.group(INDENT, CONTENT_WIDTH - INDENT, (col) => {
     textWithRows(col, top, tag, {
       size: SET_TAG_SIZE,
-      weight: 400,
+      weight: SET_TAG_WEIGHT,
       lineHeight: NAME_LINE_HEIGHT,
       firstLineMaxWidth: CONTENT_WIDTH - INDENT - priceWidth,
     }, rows);
