@@ -504,7 +504,9 @@ async function s3b_topByDish(m: Mods): Promise<void> {
   );
   check("the TOTAL figure is on the paper with its $", text.includes(m.model.formatMoney(r.columns.all.totalCents)));
   const total = lines.find((l) => l.text === m.model.formatMoney(r.columns.all.totalCents))!;
-  check("the TOTAL is the largest type on the paper, at least 2x body", total.size >= 84 && lines.every((l) => l.size <= total.size));
+  check("the TOTAL figure is 48 bold, one step above the money column, and nothing is larger", total.size === 48 && lines.every((l) => l.size <= 48));
+  const labelIdx = lines.findIndex((l) => /TOTAL$/.test(l.text) && l.size === 48);
+  check("the TOTAL figure rides the TOTAL label's line, to its right", labelIdx >= 0 && lines[labelIdx + 1] === total && total.x > lines[labelIdx].x + lines[labelIdx].width);
   check("nothing on the paper under the kitchen ticket's 中文 dish name (38)", lines.every((l) => l.size >= 38),
     lines.filter((l) => l.size < 38).map((l) => `${l.text}@${l.size}`).join(", "));
 }

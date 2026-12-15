@@ -44,7 +44,9 @@ export function scopeLine(scope: ChannelScope): string {
  *   42 bold      every number: counts, money, quantities (tabular digits)
  *   48 bold      section titles and the 日結 DAILY REPORT band
  *   38           the floor: the restaurant name, the footer's English and code
- *   >= 84 bold   the 合計 TOTAL figure, the largest number on the paper
+ *   48 bold      the 合計 TOTAL row: label and figure on one line, one step
+ *                above the money column it sums (2026-12-15: it was 104,
+ *                a poster of a number the owner found louder than useful)
  *
  * THREE COLUMNS AT MOST. At this size a row holds a label, a count and a
  * total, no more: every count ends on COUNT_RIGHT and every money figure on
@@ -62,8 +64,8 @@ const CONTENT_WIDTH = TICKET_WIDTH_PX - 2 * PAD;
 const FLOOR = 38;
 const BODY = 42;
 const TITLE = 48;
-/** The TOTAL figure: the first of these that fits the paper, never under 2x BODY. */
-const TOTAL_SIZES = [104, 96, 88, 2 * BODY];
+/** The TOTAL row: one step above BODY, the same step the section titles take. */
+const TOTAL_SIZE = TITLE;
 
 /** Body rows sit a little tighter than the 1.2 default: numbers, not prose. */
 const ROW_LH = 1.12;
@@ -233,11 +235,22 @@ export async function composeReportSvg(
     row(`${R.tip} Tip`, one(all.tipCents));
   }
   c.rule(MIN_RULE_PX, 4, 4);
-  c.text(`${R.all} TOTAL`, { size: TITLE, weight: 700, lineHeight: 1.1 });
-  const total = formatMoney(all.totalCents);
-  const totalSize =
-    TOTAL_SIZES.find((s) => metrics.measure(total, s, 700) <= CONTENT_WIDTH) ?? TOTAL_SIZES[TOTAL_SIZES.length - 1];
-  c.text(total, { size: totalSize, weight: 700, lineHeight: 1.0, align: "right" });
+  // One row, like the lines above it: the label left, the figure (with its
+  // $) ending on MONEY_RIGHT, both bold at TOTAL_SIZE.
+  {
+    const total = formatMoney(all.totalCents);
+    const totalWidth = metrics.measure(total, TOTAL_SIZE, 700);
+    const top = c.height;
+    c.text(`${R.all} TOTAL`, {
+      size: TOTAL_SIZE,
+      weight: 700,
+      lineHeight: 1.1,
+      maxWidth: MONEY_RIGHT - totalWidth - LABEL_GAP,
+    });
+    c.place(MONEY_RIGHT - totalWidth, top, totalWidth, (v) =>
+      v.text(total, { size: TOTAL_SIZE, weight: 700, lineHeight: 1.1, align: "right" }),
+    );
+  }
 
   /* ------------------------------------------------------------- TOP 5 -- */
 
