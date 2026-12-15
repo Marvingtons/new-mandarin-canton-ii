@@ -275,7 +275,7 @@ render.ts). Nothing on the report is smaller.
 | 42 regular | Row labels, the order window, Top 5 dish names |
 | 42 bold | Every number (counts, money, quantities), the date, the All row, the trays and reconcile lines |
 | 48 bold | Section titles, the 日結 DAILY REPORT band (inverted) |
-| 104 / 96 / 88 / 84 bold | The 合計 TOTAL figure: the largest that fits the paper, never under 2x body (84). `$12,345.67` takes 96. |
+| 48 bold | The 合計 TOTAL row: label and figure on one line, one step above the money column. (Was 104 / 96 / 88 / 84 until 2026-12-15.) |
 
 Body rows are set at 1.12x line height (numbers, not prose). Rules: 3px
 between sections and above the All and TOTAL rows, 5px above the footer.
@@ -330,7 +330,7 @@ No em dashes anywhere on the paper; the window uses an en dash.
 | A hand-written or malformed row | Missing totals read as 0, never NaN; a broken report fails `reportProblems` and must not print. |
 | Tip ever non-zero | A 小費 Tip row appears so the column still adds up. |
 | Two-digit tray counts | The trays line drops to 38px to stay on one line. |
-| $10,000+ day | `12,345.67` fits the money column at 42 bold; the TOTAL drops from 104 to 96. |
+| $10,000+ day | `12,345.67` fits the money column at 42 bold; the TOTAL stays 48 on its row. |
 
 ## Reading it next to the card batch
 
