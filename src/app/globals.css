@@ -243,20 +243,6 @@
 .staff-press:active:not(:disabled) {
   transform: scale(0.97);
 }
-@keyframes staff-pop {
-  0% {
-    transform: scale(0.6);
-  }
-  60% {
-    transform: scale(1.12);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-.staff-pop {
-  animation: staff-pop 220ms cubic-bezier(0.2, 0, 0, 1);
-}
 /* A wrong manager PIN (PinPad): one short shake of the field. */
 @keyframes staff-shake {
   0%, 100% { transform: translateX(0); }
@@ -284,7 +270,6 @@
   .staff-press:active:not(:disabled) {
     transform: none;
   }
-  .staff-pop,
   .staff-sheet-in {
     animation: none;
   }
@@ -485,14 +470,6 @@ footer :focus-visible {
   }
 }
 
-/* Subtle depth on the hero's lacquer surface */
-.lacquer-vignette {
-  background:
-    radial-gradient(120% 90% at 50% 0%, rgba(255, 216, 130, 0.07), transparent 60%),
-    radial-gradient(140% 120% at 50% 115%, rgba(0, 0, 0, 0.3), transparent 55%),
-    var(--lacquer);
-}
-
 /* The one orchestrated moment: hero text settles on load */
 @keyframes settle {
   from {
@@ -504,27 +481,15 @@ footer :focus-visible {
     transform: translateY(0);
   }
 }
-.settle-1,
-.settle-2,
-.settle-3,
-.settle-4 {
+.settle-2 {
   animation: settle 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .settle-2 {
   animation-delay: 0.12s;
 }
-.settle-3 {
-  animation-delay: 0.24s;
-}
-.settle-4 {
-  animation-delay: 0.36s;
-}
 
 @media (prefers-reduced-motion: reduce) {
-  .settle-1,
-  .settle-2,
-  .settle-3,
-  .settle-4 {
+  .settle-2 {
     animation: none;
   }
 }
@@ -689,25 +654,6 @@ footer :focus-visible {
   }
 }
 
-/*
- * Reveal (see Reveal.tsx): one-time scroll reveal. Default rises;
- * .reveal-fade is the plain-fade variant for utility sections.
- */
-.reveal {
-  opacity: 0;
-  transform: translateY(16px);
-  transition:
-    opacity var(--t-slow) var(--ease-out-soft),
-    transform var(--t-slow) var(--ease-out-soft);
-}
-.reveal.reveal-fade {
-  transform: none;
-}
-.reveal-in {
-  opacity: 1;
-  transform: none;
-}
-
 /* ---- Motion depth: reactive tier (hover) ---- */
 /* ---- HOUSE FAVORITES (see FavoritesSpotlight.tsx) -------------------
  *
@@ -754,14 +700,6 @@ footer :focus-visible {
 }
 .spt-link-row {
   margin-top: 14px;
-}
-.spt-ghost {
-  /* anchored to the heading (spt-head is its containing block). Bleeds
-     off the section's left boundary (overflow-hidden crops it); its right
-     edge must stay left of the heading's midpoint. */
-  font-size: 130px;
-  left: -300px;
-  top: -30px;
 }
 
 /* ---- the row ----
@@ -906,108 +844,9 @@ footer :focus-visible {
   transform-origin: left;
   transition: transform var(--t-fast) var(--ease-out-soft);
 }
-.cat-link:hover::after,
-.cat-link-active::after {
+.cat-link:hover::after {
   transform: scaleX(1);
 }
-/* ---- Menu category bar ------------------------------------------------
- *
- * Sticky under the top of the menu page. It carries the page background, not
- * a lighter one — it should read as the page holding still, not as a strip
- * floating over it — with a single gold hairline as its bottom edge.
- *
- * Where a category lands is set here, not in JS: .menu-section carries a
- * scroll-margin-top of the bar's own height, and the pills reach it through
- * scrollIntoView, which honours that margin. Nothing computes an offset.
- */
-:root {
-  --menu-bar-h: 3.5rem;
-}
-.cat-bar {
-  height: var(--menu-bar-h);
-  border-bottom: 1px solid var(--frame-hairline);
-}
-/* The bar's height is the whole landing offset; a section's own top padding
-   then supplies the gap under it. */
-.menu-section {
-  padding-top: 3rem;
-  scroll-margin-top: var(--menu-bar-h);
-}
-/* The bar scrolls horizontally, but never shows a scrollbar to say so — on
-   Windows that control is a chunky strip with stepper arrows at each end.
-   The fades below carry that information instead. */
-.cat-scroller {
-  overflow-x: auto;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-.cat-scroller::-webkit-scrollbar {
-  display: none;
-}
-/* Soft edge masks, one per direction, each collapsing to nothing when there
-   is no more bar that way. */
-.cat-scroller {
-  /* Wider than the chevrons (1.75rem) so a chevron always sits inside the
-     faded band rather than on top of a legible pill. */
-  --cat-fade: 2.5rem;
-  --cat-fade-start: var(--cat-fade);
-  --cat-fade-end: var(--cat-fade);
-  -webkit-mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 var(--cat-fade-start),
-    #000 calc(100% - var(--cat-fade-end)),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 var(--cat-fade-start),
-    #000 calc(100% - var(--cat-fade-end)),
-    transparent 100%
-  );
-}
-.cat-scroller[data-at-start="true"] {
-  --cat-fade-start: 0px;
-}
-.cat-scroller[data-at-end="true"] {
-  --cat-fade-end: 0px;
-}
-.cat-chevron {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  display: flex;
-  width: 1.75rem;
-  align-items: center;
-  justify-content: center;
-  /* Nothing is square at rest — this button draws no border and no fill —
-     but it is still a button, and the global :focus-visible ring would
-     otherwise paint a hard rectangle around it. (The same reasoning used
-     to be shared with the House Favorites carousel's .spt-btn and
-     .spt-small; both are gone with the carousel, so this is the last
-     borderless control on the site that needs the rule.) */
-  border-radius: var(--radius-full);
-  color: var(--lacquer);
-  opacity: 1;
-  transition:
-    opacity var(--t-fast) var(--ease-out-soft),
-    color var(--t-fast) var(--ease-out-soft);
-}
-.cat-chevron:hover {
-  color: var(--gold);
-}
-.cat-chevron-start {
-  left: 0;
-}
-.cat-chevron-end {
-  right: 0;
-}
-.cat-chevron-off {
-  opacity: 0;
-  pointer-events: none;
-}
-
 /* Header seal: hover tilts to the intro's -2deg resting angle */
 /* The brand lockup answers the pointer as ONE object: the seal presses
    over and both lines of type shift toward gold together. Before this the
@@ -1272,11 +1111,6 @@ footer :focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .reveal {
-    opacity: 1;
-    transform: none;
-    transition: none;
-  }
   /* hover transforms off; color/opacity hover changes stay */
   .nav-link::after,
   .cat-link::after,

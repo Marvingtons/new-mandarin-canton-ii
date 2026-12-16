@@ -4,7 +4,7 @@
  *
  *   npm run ticket:review -- <outDir> <label> <copies>
  *
- * e.g. `npm run ticket:review -- ticket-review/2026-11-14 after 2`. Run it on
+ * e.g. `npm run ticket:review -- ticket-review/<date> after 2`. Run it on
  * the old commit with label "before" and on the new one with "after" to get a
  * matched pair for every scenario.
  *

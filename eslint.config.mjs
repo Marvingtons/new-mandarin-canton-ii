@@ -23,8 +23,6 @@ const eslintConfig = defineConfig([
     // Build output and local state this project generates:
     ".open-next/**",
     ".wrangler/**",
-    // Bundler stubs — not source, and one of them parses as binary.
-    "scripts/stubs/**",
     // Vendored agent tooling (Impeccable, React Doctor skills): third-party
     // scripts, one of them a minified UMD bundle. Not app code.
     ".claude/**",
