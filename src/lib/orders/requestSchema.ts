@@ -141,8 +141,8 @@ export const OrderEditRequestSchema = z.strictObject({
    * discounts never sends it, and would raise the customer's total.
    */
   discount: z.enum(DISCOUNT_IDS).nullable().optional(),
-  /** A COMPLETED order prints a change ticket only when staff ask. */
-  printChange: z.boolean().optional(),
+  /** A COMPLETED order prints a fresh ticket only when staff ask. */
+  printTicket: z.boolean().optional(),
   /** Price and diff it, write nothing: the confirm sheet. */
   dryRun: z.boolean().optional(),
 });

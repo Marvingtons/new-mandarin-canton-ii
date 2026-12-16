@@ -3,7 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { PoolClient, QueryResultRow } from "pg";
 import { ordersPool, withTransaction } from "@/lib/db/postgres";
-import { discountChange, type DiscountChange } from "@/lib/orders/discount";
+import { discountChange } from "@/lib/orders/discount";
 import { checkOrderRead, checkVersionRead, noteOrderWrite } from "@/lib/db/staleReadTripwire";
 import {
   formatOrderNumber,
@@ -24,12 +24,7 @@ import {
   type PrintDelivery,
   type PrintDeliveryReason,
 } from "@/lib/orders/types";
-import {
-  diffOrderLines,
-  isEmptyDiff,
-  type OrderChangeTicket,
-  type OrderLinesDiff,
-} from "@/lib/orders/revisionDiff";
+import { diffOrderLines, isEmptyDiff, type OrderLinesDiff } from "@/lib/orders/revisionDiff";
 import {
   HISTORY_PAGE_SIZE,
   type HistoryPage,
@@ -174,7 +169,6 @@ const ORDER_COLUMNS = `
   cancelled_at,
   cancel_reason,
   revision,
-  edited_at,
   ticket_revision,
   change_ticket_id
 `;
@@ -237,7 +231,6 @@ function mapOrder(row: QueryResultRow): Order {
     cancelledAt: row.cancelled_at == null ? null : (row.cancelled_at as Date).toISOString(),
     cancelReason: row.cancel_reason == null ? null : String(row.cancel_reason),
     revision: row.revision == null ? 0 : Number(row.revision),
-    editedAt: row.edited_at == null ? null : (row.edited_at as Date).toISOString(),
     ticketRevision: row.ticket_revision == null ? null : Number(row.ticket_revision),
     changePending: row.change_ticket_id != null,
   };
@@ -1716,11 +1709,6 @@ export async function requestReprint(
   actor = "kitchen",
   /** Which printer. Omitted = the order's own station. */
   station?: Station,
-  /**
-   * 改單: reprint this change ticket (one of the order's, already printed or
-   * failed) instead of the full ticket. Same stored payload, same bytes.
-   */
-  changeTicketId?: string | null,
 ): Promise<Order | null> {
   return wroteOrNull(await withTransaction(async (client) => {
     const { rows: current } = await client.query(
@@ -1734,70 +1722,77 @@ export async function requestReprint(
     if (current.length === 0) return null;
     const row = current[0];
     if (row.status === "CANCELLED" || row.in_flight === true) return null;
-    if (changeTicketId) {
-      const { rows: ct } = await client.query(
-        `select 1 from order_change_tickets
-          where tenant_id = $1 and order_id = $2 and id = $3
-            and (printed_at is not null or failed_at is not null)`,
-        [tenantId, orderId, isDeliveryId(changeTicketId) ? changeTicketId : null],
-      );
-      if (ct.length === 0) return null;
-    }
 
     const target: Station = station ?? (isStation(row.print_station) ? row.print_station : "online");
+    return queueReprintLocked(client, tenantId, orderId, actor, target, row);
+  }));
+}
 
-    // Still waiting to be collected: same request, possibly a new printer.
-    if (row.reprint_delivery_id !== null && Number(row.print_attempts) === 0) {
-      await client.query(
-        `update print_deliveries set station = $3, change_ticket_id = $4
-          where tenant_id = $1 and id = $2`,
-        [tenantId, row.reprint_delivery_id, target, changeTicketId ?? null],
-      );
-      const { rows } = await client.query(
-        `select ${ORDER_COLUMNS} from orders where tenant_id = $1 and id = $2`,
-        [tenantId, orderId],
-      );
-      return mapOrder(rows[0]);
-    }
-
-    const requestId = randomUUID();
+/**
+ * The write half of 重印, on an order row the caller already holds `for
+ * update` (and has already refused if cancelled or in a live delivery
+ * window). Shared by requestReprint and by an edit save, which asks for a
+ * fresh full ticket of the new contents the same way staff would.
+ */
+async function queueReprintLocked(
+  client: PoolClient,
+  tenantId: string,
+  orderId: number,
+  actor: string,
+  target: Station,
+  row: { print_attempts: unknown; reprint_delivery_id: unknown },
+): Promise<Order> {
+  // Still waiting to be collected: same request, possibly a new printer.
+  if (row.reprint_delivery_id !== null && Number(row.print_attempts) === 0) {
     await client.query(
-      `insert into print_deliveries
-         (id, order_id, tenant_id, offered_at, expires_at, reason, actor, station, change_ticket_id)
-       values ($1, $2, $3, now(), now(), 'manual_reprint', $4, $5, $6)`,
-      [requestId, orderId, tenantId, actor, target, changeTicketId ?? null],
+      `update print_deliveries set station = $3
+        where tenant_id = $1 and id = $2`,
+      [tenantId, row.reprint_delivery_id, target],
     );
-
-    // alerted_at and alert_attempts re-arm only for an order that has never
-    // printed: findUnprintedForAlert considers QUEUED / PRINT_FAILED rows with
-    // alerted_at null, so a reprint of one that ALSO fails must be able to tell
-    // the owner again. An order already on paper is not "unprinted".
     const { rows } = await client.query(
-      `update orders
-          set reprint_delivery_id = $3,
-              -- The copy is a new hand-over: rerouted again only if failover
-              -- takes this one too.
-              rerouted_from = null,
-              print_attempts = 0,
-              last_print_error = null,
-              alerted_at = case when status in ('QUEUED', 'PRINT_FAILED')
-                                then null else alerted_at end,
-              alert_attempts = case when status in ('QUEUED', 'PRINT_FAILED')
-                                    then 0 else alert_attempts end,
-              -- The copy starts from its first piece, with nothing in flight.
-              print_segment = 0,
-              print_segments = 0,
-              print_job_key = null,
-              print_offered_at = null,
-              print_delivery_id = null,
-              print_delivery_expires_at = null,
-              updated_at = now()
-        where tenant_id = $1 and id = $2
-        returning ${ORDER_COLUMNS}`,
-      [tenantId, orderId, requestId],
+      `select ${ORDER_COLUMNS} from orders where tenant_id = $1 and id = $2`,
+      [tenantId, orderId],
     );
     return mapOrder(rows[0]);
-  }));
+  }
+
+  const requestId = randomUUID();
+  await client.query(
+    `insert into print_deliveries
+       (id, order_id, tenant_id, offered_at, expires_at, reason, actor, station)
+     values ($1, $2, $3, now(), now(), 'manual_reprint', $4, $5)`,
+    [requestId, orderId, tenantId, actor, target],
+  );
+
+  // alerted_at and alert_attempts re-arm only for an order that has never
+  // printed: findUnprintedForAlert considers QUEUED / PRINT_FAILED rows with
+  // alerted_at null, so a reprint of one that ALSO fails must be able to tell
+  // the owner again. An order already on paper is not "unprinted".
+  const { rows } = await client.query(
+    `update orders
+        set reprint_delivery_id = $3,
+            -- The copy is a new hand-over: rerouted again only if failover
+            -- takes this one too.
+            rerouted_from = null,
+            print_attempts = 0,
+            last_print_error = null,
+            alerted_at = case when status in ('QUEUED', 'PRINT_FAILED')
+                              then null else alerted_at end,
+            alert_attempts = case when status in ('QUEUED', 'PRINT_FAILED')
+                                  then 0 else alert_attempts end,
+            -- The copy starts from its first piece, with nothing in flight.
+            print_segment = 0,
+            print_segments = 0,
+            print_job_key = null,
+            print_offered_at = null,
+            print_delivery_id = null,
+            print_delivery_expires_at = null,
+            updated_at = now()
+      where tenant_id = $1 and id = $2
+      returning ${ORDER_COLUMNS}`,
+    [tenantId, orderId, requestId],
+  );
+  return mapOrder(rows[0]);
 }
 
 /**
@@ -2010,8 +2005,6 @@ export async function listActiveOrders(
             coalesce(d.delivery_count, 0) as delivery_count,
             coalesce(d.fetch_total, 0)    as fetch_total,
             coalesce(d.reprint_count, 0)  as reprint_count,
-            coalesce(ch.change_count, 0)  as change_count,
-            coalesce(ch.change_failed, false) as change_failed,
             p.pending_since               as print_pending_since,
             (p.pending_since is not null
               and p.pending_since < now() - make_interval(secs => $4)) as print_stuck
@@ -2026,15 +2019,9 @@ export async function listActiveOrders(
            from print_deliveries pd
           where pd.tenant_id = orders.tenant_id and pd.order_id = orders.id
        ) d on true
-       -- 改單: change tickets this order caused, whether the newest gave up,
-       -- and when the one waiting now was saved.
+       -- Legacy (pre-022): when a change ticket still waiting was saved.
        left join lateral (
-         select count(*) as change_count,
-                bool_or(ct.failed_at is not null and ct.printed_at is null
-                        and ct.id = (select x.id from order_change_tickets x
-                                      where x.tenant_id = orders.tenant_id and x.order_id = orders.id
-                                      order by x.created_at desc limit 1)) as change_failed,
-                max(ct.updated_at) filter (where ct.id = orders.change_ticket_id) as change_since
+         select max(ct.updated_at) filter (where ct.id = orders.change_ticket_id) as change_since
            from order_change_tickets ct
           where ct.tenant_id = orders.tenant_id and ct.order_id = orders.id
        ) ch on true
@@ -2243,8 +2230,6 @@ function mapActiveOrder(row: QueryResultRow): Order {
     deliveryCount: Number(row.delivery_count),
     fetchCount: Number(row.fetch_total),
     reprintCount: Number(row.reprint_count),
-    changeCount: Number(row.change_count ?? 0),
-    changeFailed: row.change_failed === true,
     printPendingSince:
       row.print_pending_since == null ? null : (row.print_pending_since as Date).toISOString(),
     printStuck: row.print_stuck === true,
@@ -2712,11 +2697,15 @@ export async function* iterateOrders(
   }
 }
 
+
 /* ======================================================= 改單 EDIT ORDER == */
 /*
- * Staff reopen an order on the POS, change it, and the kitchen gets a CHANGE
- * TICKET listing only the differences, under the original number. See
- * docs/edit-order.md for the whole design; migration 017 for the tables.
+ * Staff reopen an order on the POS and change it. The edit REPLACES the
+ * order: the row simply holds the new contents, and the kitchen gets a fresh
+ * full ticket of them (the same 重印 path staff use), under the same number.
+ * Nothing records what changed: no change ticket, no revision history, no
+ * "edited" marks on paper or on the board (owner, 2026-12-16). `revision` is
+ * kept only as the optimistic lock between two tablets.
  */
 
 export interface SaveOrderEditInput {
@@ -2729,12 +2718,8 @@ export interface SaveOrderEditInput {
   items: OrderLine[];
   totals: OrderTotals;
   actor: string;
-  /** Who authorised it: "manager-pin". */
-  approvedBy: string;
-  /** A COMPLETED order prints no change ticket unless staff ask (docs, open question 3). */
-  printChange: boolean;
-  /** Appended to staff_note, e.g. a web order's "edited by staff, was $X". Never printed. */
-  staffNoteLine: string | null;
+  /** A COMPLETED order prints nothing unless staff ask (the food has gone). */
+  printTicket: boolean;
 }
 
 export type SaveOrderEditResult =
@@ -2743,85 +2728,33 @@ export type SaveOrderEditResult =
       order: Order;
       /** The revision the order is at now. */
       revision: number;
-      /** What this edit changed (revision - 1 -> revision). */
+      /** What this edit changed, for the POS's confirmation only. Not stored. */
       diff: OrderLinesDiff;
-      /** The change ticket the kitchen will get, or null (replaced, completed, or edited back). */
-      changeTicket: OrderChangeTicket | null;
-      changeTicketId: string | null;
+      /** A fresh full ticket of the new contents was queued for the kitchen. */
+      reprinted: boolean;
       /** The order had never been handed to a printer: its first ticket simply carries the new contents. */
       replaced: boolean;
       duplicate: boolean;
     }
   | { kind: "not_found" | "not_editable" | "conflict" | "no_changes" | "empty" | "change_printing" };
 
-/** The items an order had at `revision`: the live row, or its snapshot. */
-async function itemsAtRevision(
-  client: PoolClient,
-  tenantId: string,
-  orderId: number,
-  revision: number,
-  current: { revision: number; items: OrderLine[] },
-): Promise<OrderLine[]> {
-  if (revision === current.revision) return current.items;
-  const { rows } = await client.query(
-    `select items from order_revisions where tenant_id = $1 and order_id = $2 and revision = $3`,
-    [tenantId, orderId, revision],
-  );
-  if (rows.length === 0) throw new Error(`order ${orderId} has no revision ${revision}`);
-  return rows[0].items as OrderLine[];
-}
-
-async function savedResult(
-  client: PoolClient,
-  tenantId: string,
-  orderId: number,
-  revision: number,
-  diff: OrderLinesDiff,
-  replaced: boolean,
-  duplicate: boolean,
-): Promise<SaveOrderEditResult> {
-  const { rows } = await client.query(
-    `select ${ORDER_COLUMNS} from orders where tenant_id = $1 and id = $2`,
-    [tenantId, orderId],
-  );
-  const order = mapOrder(rows[0]);
-  // The change ticket that carries this revision to the kitchen, if any.
-  const { rows: ct } = await client.query(
-    `select id, payload from order_change_tickets
-      where tenant_id = $1 and order_id = $2 and to_revision >= $3 and from_revision < $3
-      order by created_at desc limit 1`,
-    [tenantId, orderId, revision],
-  );
-  return {
-    kind: "saved",
-    order,
-    revision,
-    diff,
-    changeTicket: ct.length > 0 ? (ct[0].payload as OrderChangeTicket) : null,
-    changeTicketId: ct.length > 0 ? String(ct[0].id) : null,
-    replaced,
-    duplicate,
-  };
-}
-
 /**
  * SAVE AN EDIT: one transaction.
  *
  *   1. lock the order; a token already used returns that save (idempotent)
  *   2. refuse: cancelled / done too long ago, another tablet saved first
- *      (optimistic lock on `revision`), no lines (that is Cancel), no change
- *   3. snapshot the current version into order_revisions
- *   4. write the new items / totals, revision + 1
- *   5. the kitchen's side, by whether it can already have paper:
- *        never handed over        -> nothing to print: the first ticket will
+ *      (optimistic lock on `revision`), no lines (that is Cancel), no change,
+ *      a ticket of this order inside a live delivery window (it may be on
+ *      paper with the old contents before this write lands; 重印 refuses the
+ *      same way, A-001)
+ *   3. write the new items / totals, revision + 1
+ *   4. the kitchen's side, by whether it can already have paper:
+ *        never handed over        -> nothing to queue: the first ticket will
  *                                    carry the new contents
  *        PRINT_FAILED             -> the same; staff 重印 prints it current
  *        COMPLETED (no opt-in)    -> recorded only, the food has gone
- *        change ticket waiting,
- *          never offered          -> widened to this revision (one ticket)
- *          offered, unconfirmed   -> refused until it prints or gives up
- *        otherwise                -> a new change ticket from what the
- *                                    kitchen last got
+ *        otherwise                -> a full ticket of the new contents, queued
+ *                                    exactly as a 重印 copy
  */
 export async function saveOrderEdit(
   tenantId: string,
@@ -2830,29 +2763,31 @@ export async function saveOrderEdit(
   const result = await withTransaction(async (client): Promise<SaveOrderEditResult> => {
     const { rows: locked } = await client.query(
       `select ${ORDER_COLUMNS},
+              print_attempts, reprint_delivery_id, last_edit_token,
               (done_at is not null and done_at < now() - make_interval(mins => $3)) as done_too_long,
-              (print_delivery_id is not null and print_delivery_expires_at > now()) as in_flight,
-              (select d.change_ticket_id from print_deliveries d where d.id = orders.print_delivery_id) as in_flight_change
+              (print_delivery_id is not null and print_delivery_expires_at > now()) as in_flight
          from orders where tenant_id = $1 and id = $2
          for update`,
       [tenantId, input.orderId, EDIT_AFTER_DONE_MINUTES],
     );
     if (locked.length === 0) return { kind: "not_found" };
-
-    // After the lock, so a double tap that queued behind the first save sees
-    // the first one's revision row and gets its answer, not a conflict.
-    const { rows: done } = await client.query(
-      `select revision, diff from order_revisions
-        where tenant_id = $1 and order_id = $2 and edit_token = $3`,
-      [tenantId, input.orderId, input.editToken],
-    );
-    if (done.length > 0) {
-      const rev = Number(done[0].revision) + 1;
-      return savedResult(client, tenantId, input.orderId, rev, done[0].diff as OrderLinesDiff, false, true);
-    }
-
     const row = locked[0];
     const order = mapOrder(row);
+
+    // After the lock, so a double tap that queued behind the first save sees
+    // the first one's token and gets its answer, not a conflict.
+    if (row.last_edit_token != null && String(row.last_edit_token) === input.editToken) {
+      return {
+        kind: "saved",
+        order,
+        revision: order.revision,
+        diff: diffOrderLines(order.items, order.items),
+        reprinted: false,
+        replaced: false,
+        duplicate: true,
+      };
+    }
+
     if (order.status === "CANCELLED") return { kind: "not_editable" };
     if (order.status === "COMPLETED" && (row.done_too_long === true || !order.doneAt)) {
       return { kind: "not_editable" };
@@ -2864,154 +2799,41 @@ export async function saveOrderEdit(
     // 九折 on or off is a change on its own, like a line (no dish moved).
     if (isEmptyDiff(diff) && !discountChange(order.totals, input.totals)) return { kind: "no_changes" };
 
-    const next = order.revision + 1;
     let replaced = false;
     let resetTicketRevision = false;
-    let changeAction:
-      | { type: "none" }
-      | { type: "new"; from: number }
-      | { type: "widen"; id: string; from: number }
-      | { type: "drop"; id: string } = { type: "none" };
-
-    const pendingId = order.changePending ? String(row.change_ticket_id) : null;
-    if (order.status === "COMPLETED" && !input.printChange) {
-      changeAction = { type: "none" };
+    let print = false;
+    if (order.status === "COMPLETED" && !input.printTicket) {
+      print = false;
     } else if (order.ticketRevision === null) {
       replaced = true;
     } else if (order.status === "PRINT_FAILED") {
       replaced = true;
       resetTicketRevision = true;
-    } else if (pendingId) {
-      const { rows: pend } = await client.query(
-        `select from_revision, first_offered_at from order_change_tickets where id = $1`,
-        [pendingId],
-      );
-      const offered = pend[0]?.first_offered_at != null;
-      if (offered || (row.in_flight === true && row.in_flight_change != null)) {
-        return { kind: "change_printing" };
-      }
-      changeAction = { type: "widen", id: pendingId, from: Number(pend[0].from_revision) };
+    } else if (row.in_flight === true) {
+      // A body inside its delivery window may be on paper with the old
+      // contents before this write lands, or print the new ones: wait it out,
+      // as 重印 does (A-001).
+      return { kind: "change_printing" };
+    } else if (order.status === "QUEUED") {
+      // Handed over, never confirmed, window passed: the retry the poll will
+      // make renders the row as it is now, so the new contents reach the
+      // kitchen on it. A second copy on top would be the duplicate a lost
+      // confirmation already risks.
+      replaced = true;
     } else {
-      // What the kitchen last got: the first ticket's revision, or the last
-      // change ticket that printed, whichever is later.
-      const { rows: last } = await client.query(
-        `select max(to_revision) as rev from order_change_tickets
-          where tenant_id = $1 and order_id = $2 and printed_at is not null`,
-        [tenantId, input.orderId],
-      );
-      const lastPrinted = last[0]?.rev == null ? -1 : Number(last[0].rev);
-      changeAction = { type: "new", from: Math.max(order.ticketRevision, lastPrinted) };
+      print = true;
     }
 
-    // 3. the version being replaced, with what replaced it
-    await client.query(
-      `insert into order_revisions
-         (order_id, tenant_id, revision, items, totals, staff_note, actor, diff, edit_token, approved_by)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [
-        input.orderId,
-        tenantId,
-        order.revision,
-        JSON.stringify(order.items),
-        JSON.stringify(order.totals),
-        order.staffNote,
-        input.actor,
-        JSON.stringify(diff),
-        input.editToken,
-        input.approvedBy,
-      ],
-    );
-
-    // 5. the change ticket, computed against what the kitchen actually has
-    let ticketId: string | null = null;
-    if (changeAction.type === "new" || changeAction.type === "widen") {
-      const fromItems = await itemsAtRevision(client, tenantId, input.orderId, changeAction.from, order);
-      const ticketDiff = diffOrderLines(fromItems, input.items);
-      const fromTotals =
-        changeAction.from === order.revision
-          ? order.totals
-          : ((
-              await client.query(
-                `select totals from order_revisions where tenant_id = $1 and order_id = $2 and revision = $3`,
-                [tenantId, input.orderId, changeAction.from],
-              )
-            ).rows[0].totals as OrderTotals);
-      // 九折 on or off since the paper the register has: money only, so it
-      // prints on the register copy (render.ts skips the kitchen copy of a
-      // ticket that carries nothing else).
-      const discountMove = discountChange(fromTotals, input.totals);
-      if (isEmptyDiff(ticketDiff) && !discountMove) {
-        // Edited back to exactly what the kitchen has: nothing to print.
-        if (changeAction.type === "widen") changeAction = { type: "drop", id: changeAction.id };
-        else changeAction = { type: "none" };
-      } else {
-        const payload: OrderChangeTicket = {
-          revision: next,
-          fromRevision: changeAction.from,
-          savedAt: new Date().toISOString(),
-          diff: ticketDiff,
-          oldTotalCents: fromTotals.totalCents,
-          newTotalCents: input.totals.totalCents,
-          ...(discountMove ? { discount: discountMove } : {}),
-        };
-        if (changeAction.type === "widen") {
-          ticketId = changeAction.id;
-          await client.query(
-            `update order_change_tickets set to_revision = $2, payload = $3, updated_at = now() where id = $1`,
-            [ticketId, next, JSON.stringify(payload)],
-          );
-        } else {
-          ticketId = randomUUID();
-          await client.query(
-            `insert into order_change_tickets
-               (id, order_id, tenant_id, from_revision, to_revision, payload)
-             values ($1, $2, $3, $4, $5, $6)`,
-            [ticketId, input.orderId, tenantId, changeAction.from, next, JSON.stringify(payload)],
-          );
-        }
-      }
-    }
-    if (changeAction.type === "drop") {
-      await client.query(`delete from order_change_tickets where id = $1`, [changeAction.id]);
-    }
-
-    // 4. the new current version. A new change ticket becomes claimable now
-    // unless the order is still busy getting other paper (its first ticket,
-    // or a 重印 copy mid-print): that confirmation hands over to it.
+    const next = order.revision + 1;
     const { rows: written } = await client.query(
       `update orders
           set items = $3,
               totals = $4,
               revision = $5,
-              edited_at = now(),
-              staff_note = case
-                when $6::text is null then staff_note
-                when staff_note is null or staff_note = '' then $6::text
-                else staff_note || E'\\n' || $6::text
-              end,
+              last_edit_token = $6,
               ticket_revision = case when $7 then null else ticket_revision end,
-              change_ticket_id = case
-                when $8 = 'set' then $9::uuid
-                when $8 = 'clear' then null
-                else change_ticket_id
-              end,
-              print_attempts = case
-                when $8 = 'set' and change_ticket_id is null
-                 and status <> 'QUEUED' and reprint_delivery_id is null then 0
-                else print_attempts
-              end,
-              print_segment = case
-                when $8 = 'set' and change_ticket_id is null
-                 and status <> 'QUEUED' and reprint_delivery_id is null then 0
-                else print_segment
-              end,
-              print_segments = case
-                when $8 = 'set' and change_ticket_id is null
-                 and status <> 'QUEUED' and reprint_delivery_id is null then 0
-                else print_segments
-              end,
               updated_at = now()
-        where tenant_id = $1 and id = $2 and revision = $10
+        where tenant_id = $1 and id = $2 and revision = $8
         returning id`,
       [
         tenantId,
@@ -3019,211 +2841,38 @@ export async function saveOrderEdit(
         JSON.stringify(input.items),
         JSON.stringify(input.totals),
         next,
-        input.staffNoteLine,
+        input.editToken,
         resetTicketRevision,
-        ticketId ? "set" : changeAction.type === "drop" ? "clear" : "keep",
-        ticketId,
         order.revision,
       ],
     );
     if (written.length === 0) return { kind: "conflict" };
 
-    return savedResult(client, tenantId, input.orderId, next, diff, replaced, false);
+    let saved: Order;
+    if (print) {
+      const target: Station = isStation(row.print_station) ? row.print_station : "online";
+      saved = await queueReprintLocked(client, tenantId, input.orderId, input.actor, target, row);
+    } else {
+      const { rows } = await client.query(
+        `select ${ORDER_COLUMNS} from orders where tenant_id = $1 and id = $2`,
+        [tenantId, input.orderId],
+      );
+      saved = mapOrder(rows[0]);
+    }
+    return { kind: "saved", order: saved, revision: next, diff, reprinted: print, replaced, duplicate: false };
   });
   if (result.kind === "saved" && !result.duplicate) wrote(result.order);
   return result;
 }
 
-/** One saved edit, for the History card's 修改紀錄 panel. */
-export interface OrderRevisionEntry {
-  /** The revision this edit produced (第N次). */
-  revision: number;
-  savedAt: string;
-  actor: string;
-  diff: OrderLinesDiff;
-  totalBeforeCents: number;
-  totalAfterCents: number;
-  /** 九折 turned on or off by this edit; null when it did not move. */
-  discount: DiscountChange | null;
-}
-
-export interface OrderRevisionsView {
-  orderId: number;
-  orderNumber: string;
-  revision: number;
-  /** Newest first. */
-  edits: OrderRevisionEntry[];
-  /** The order as placed (revision 0), or the current one if never edited. */
-  original: { items: OrderLine[]; totals: OrderTotals; placedAt: string };
-  changeTickets: {
-    id: string;
-    fromRevision: number;
-    toRevision: number;
-    createdAt: string;
-    printedAt: string | null;
-    failedAt: string | null;
-  }[];
-}
-
-export async function listOrderRevisions(
-  tenantId: string,
-  orderId: number,
-): Promise<OrderRevisionsView | null> {
-  const order = await getOrderById(tenantId, orderId);
-  if (!order) return null;
-  const { rows } = await ordersPool().query(
-    `select revision, items, totals, created_at, actor, diff
-       from order_revisions where tenant_id = $1 and order_id = $2
-      order by revision asc`,
-    [tenantId, orderId],
-  );
-  const totalsAfter = (i: number): OrderTotals =>
-    i + 1 < rows.length ? (rows[i + 1].totals as OrderTotals) : order.totals;
-  const edits: OrderRevisionEntry[] = rows.map((r, i) => ({
-    revision: Number(r.revision) + 1,
-    savedAt: (r.created_at as Date).toISOString(),
-    actor: String(r.actor),
-    diff: r.diff as OrderLinesDiff,
-    totalBeforeCents: (r.totals as OrderTotals).totalCents,
-    totalAfterCents: totalsAfter(i).totalCents,
-    discount: discountChange(r.totals as OrderTotals, totalsAfter(i)),
-  }));
-  const { rows: tickets } = await ordersPool().query(
-    `select id, from_revision, to_revision, created_at, printed_at, failed_at
-       from order_change_tickets where tenant_id = $1 and order_id = $2
-      order by created_at desc`,
-    [tenantId, orderId],
-  );
-  const first = rows[0];
-  return {
-    orderId,
-    orderNumber: order.orderNumber,
-    revision: order.revision,
-    edits: edits.reverse(),
-    original: first
-      ? { items: first.items as OrderLine[], totals: first.totals as OrderTotals, placedAt: order.createdAt }
-      : { items: order.items, totals: order.totals, placedAt: order.createdAt },
-    changeTickets: tickets.map((t) => ({
-      id: String(t.id),
-      fromRevision: Number(t.from_revision),
-      toRevision: Number(t.to_revision),
-      createdAt: (t.created_at as Date).toISOString(),
-      printedAt: t.printed_at == null ? null : (t.printed_at as Date).toISOString(),
-      failedAt: t.failed_at == null ? null : (t.failed_at as Date).toISOString(),
-    })),
-  };
-}
-
 /**
- * WHAT A HAND-OVER PRINTS. The printer path renders through this, never the
- * order row directly, because after an edit the row is not always the body:
- *
- *   - a change ticket (or a 重印 of one): its stored payload, frozen at save;
- *   - the first kitchen ticket: the revision it was FIRST handed over at, so
- *     a retry after an edit never prints the edited contents on top of the
- *     change ticket that carries the same change;
- *   - a 重印 copy of the full ticket: the current contents, marked 已改
- *     REVISED when the order has been edited.
- *
- * An order never edited renders exactly as before (no options added).
+ * WHAT A HAND-OVER PRINTS: the order row as it is now, always. After an edit
+ * the row holds the new contents and the kitchen gets a fresh full ticket of
+ * them, so a retry of the first ticket, a 重印 copy and the edit's own ticket
+ * all render the same current contents. Kept as the one seam the printer path
+ * renders through (the pre-render fingerprint hashes this body).
  */
-export async function printBodyFor(
-  tenantId: string,
-  order: Order,
-  deliveryId: string | null,
-): Promise<{ order: Order; change: OrderChangeTicket | null; revision: number }> {
-  const delivery = deliveryId ? await getPrintDelivery(tenantId, deliveryId) : null;
-  if (delivery?.changeTicketId) {
-    const { rows } = await ordersPool().query(
-      `select payload from order_change_tickets where tenant_id = $1 and id = $2`,
-      [tenantId, delivery.changeTicketId],
-    );
-    if (rows.length > 0) {
-      return { order, change: rows[0].payload as OrderChangeTicket, revision: 0 };
-    }
-  }
-  const rev = delivery?.ticketRevision ?? order.revision;
-  const chip = order.reprintPending ? rev : 0;
-  if (rev === order.revision) return { order, change: null, revision: chip };
-  const { rows } = await ordersPool().query(
-    `select items, totals from order_revisions
-      where tenant_id = $1 and order_id = $2 and revision = $3`,
-    [tenantId, order.id, rev],
-  );
-  if (rows.length === 0) return { order, change: null, revision: chip };
-  return {
-    order: { ...order, items: rows[0].items as OrderLine[], totals: rows[0].totals as OrderTotals },
-    change: null,
-    revision: chip,
-  };
-}
-
-/** A change ticket the owner should hear about: it gave up, or has waited too long. */
-export interface UnprintedChangeTicket {
-  id: string;
-  orderId: number;
-  orderNumber: string;
-  revision: number;
-  failed: boolean;
-}
-
-/**
- * The unprinted-order alert's second net: a 改單 change ticket matters as much
- * as a kitchen ticket (a dish added and never cooked is a customer short). A
- * ticket that failed, or that has been waiting longer than the alert
- * threshold, and has not been alerted about. Today's and yesterday's only, as
- * for orders.
- */
-export async function findUnprintedChangeTickets(
-  tenantId: string,
-  olderThanSeconds: number,
-  today: string,
-): Promise<UnprintedChangeTicket[]> {
-  const { rows } = await ordersPool().query(
-    `select ct.id, ct.order_id, ct.to_revision, ct.failed_at is not null as failed, o.order_number
-       from order_change_tickets ct
-       join orders o on o.id = ct.order_id and o.tenant_id = ct.tenant_id
-      where ct.tenant_id = $1
-        and ct.alerted_at is null
-        and ct.printed_at is null
-        and o.status <> 'CANCELLED'
-        and o.business_date >= $3::date - 1
-        and (ct.failed_at is not null
-             or (o.change_ticket_id = ct.id
-                 and ct.updated_at < now() - make_interval(secs => $2)))
-      order by ct.created_at asc`,
-    [tenantId, olderThanSeconds, today],
-  );
-  return rows.map((r) => ({
-    id: String(r.id),
-    orderId: Number(r.order_id),
-    orderNumber: String(r.order_number),
-    revision: Number(r.to_revision),
-    failed: r.failed === true,
-  }));
-}
-
-/** Claim the right to text about one change ticket. False if another sweep did. */
-export async function markChangeTicketAlerted(tenantId: string, id: string): Promise<boolean> {
-  const { rows } = await ordersPool().query(
-    `update order_change_tickets set alerted_at = now()
-      where tenant_id = $1 and id = $2 and alerted_at is null
-      returning id`,
-    [tenantId, id],
-  );
-  return rows.length > 0;
-}
-
-/** One stored change ticket's payload, scoped to its order. */
-export async function getChangeTicket(
-  tenantId: string,
-  orderId: number,
-  id: string,
-): Promise<OrderChangeTicket | null> {
-  if (!isDeliveryId(id)) return null;
-  const { rows } = await ordersPool().query(
-    `select payload from order_change_tickets where tenant_id = $1 and order_id = $2 and id = $3`,
-    [tenantId, orderId, id],
-  );
-  return rows.length > 0 ? (rows[0].payload as OrderChangeTicket) : null;
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export async function printBodyFor(tenantId: string, order: Order, deliveryId: string | null): Promise<{ order: Order }> {
+  return { order };
 }

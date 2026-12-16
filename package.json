@@ -16,7 +16,6 @@
     "build:ticket-font:module": "tsx scripts/emit-font-module.ts",
     "build:site-cjk-font": "node scripts/build-site-cjk-font.mjs",
     "ticket:sample": "tsx --conditions=react-server scripts/ticket-sample.ts",
-    "ticket:change-sample": "tsx --conditions=react-server scripts/change-ticket-sample.ts",
     "ticket:review": "tsx --conditions=react-server scripts/ticket-review.ts",
     "ticket:set-menu": "tsx --conditions=react-server scripts/ticket-set-menu.ts",
     "ticket:heights": "tsx --conditions=react-server scripts/ticket-heights.ts",

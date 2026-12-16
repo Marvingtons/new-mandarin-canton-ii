@@ -14,7 +14,7 @@ import { E2E_CANCEL_PIN } from "./env";
 export async function unlockHistory(page: Page): Promise<void> {
   if (page.context().browser()?.browserType().name() === "webkit") {
     // The unlock and every renewal: kept without Secure, before the page sees the answer.
-    const path = /\/api\/kitchen\/(manager|history|orders\/\d+\/revisions)/;
+    const path = /\/api\/kitchen\/(manager|history)/;
     await page.unroute(path);
     await page.route(path, async (route) => {
       const res = await route.fetch();

@@ -7,12 +7,13 @@ import { enableTestMode } from "./testMode";
  * 改單 EDIT ORDER in the browser (docs/edit-order.md), on the counter tablet
  * (Chrome) and the iPad (WebKit):
  *
- *   - Edit on the card opens the POS on the order; adding a line saves a
- *     change ticket with one + block, removing one a - block, changing a
- *     tray 餐盤 -> 半盤 a 改 block
+ *   - Edit on the card opens the POS on the order; the confirm sheet shows
+ *     the + / - / 改 blocks once, then the save REPLACES the order and the
+ *     kitchen gets a fresh full ticket: no 改單 CHANGE ticket, no 已改 chip,
+ *     no edit history anywhere (board, History, 重印)
  *   - an identical ticket cannot be saved ("no changes")
- *   - a double tap on Save is one edit and one change ticket
- *   - an order that never reached a printer is replaced, not changed
+ *   - a double tap on Save is one edit and one ticket
+ *   - an order that never reached a printer is replaced, nothing extra prints
  *   - a second tablet saving a stale copy gets the lock error and Reopen
  *   - the edit header and the confirm sheet keep the layout rules (nothing
  *     sideways, every target 44px, the sheet's buttons on screen) at all four
@@ -20,7 +21,7 @@ import { enableTestMode } from "./testMode";
  *
  * The printer is played by the specs themselves (poll, fetch, confirm on the
  * CloudPRNT route with the e2e server's test secret and store printer MAC),
- * because a change ticket only exists for an order the kitchen has paper for.
+ * because the fresh ticket only prints for an order the kitchen has paper for.
  */
 
 const PRINT = "/api/print/e2e-print-secret-not-a-printer";
@@ -129,23 +130,25 @@ async function printQueue(page: Page): Promise<number> {
   );
 }
 
-async function revisions(page: Page, id: number) {
-  // The full revisions view is History: manager-only.
-  await unlockHistory(page);
-  return page.evaluate(async (id) => (await fetch(`/api/kitchen/orders/${id}/revisions`, { cache: "no-store" })).json(), id) as Promise<{
-    revision: number;
-    edits: { revision: number }[];
-    changeTickets: { id: string; printedAt: string | null }[];
-  }>;
+/** The order as the board sees it: its revision (the lock), its lines. */
+async function orderState(page: Page, id: number) {
+  const body = (await page.evaluate(async () => (await fetch(`/api/kitchen/orders`, { cache: "no-store" })).json())) as {
+    orders: { id: number; revision: number; items: { nameEn: string; quantity: number }[]; reprintCount?: number }[];
+  };
+  const order = body.orders.find((o) => o.id === id);
+  expect(order, `order ${id} on the board`).toBeTruthy();
+  return order!;
 }
 
-async function changeTicketText(page: Page, id: number, changeId: string): Promise<string[]> {
+/** The kitchen copy of the order's ticket, as the printer renders it now. */
+async function ticketText(page: Page, id: number): Promise<string[]> {
   const body = await page.evaluate(
-    async ([id, changeId]) => (await fetch(`/api/kitchen/orders/${id}/ticket?change=${changeId}&copy=kitchen&format=text`, { cache: "no-store" })).json(),
-    [id, changeId] as const,
+    async (id) => (await fetch(`/api/kitchen/orders/${id}/ticket?copy=kitchen&format=text`, { cache: "no-store" })).json(),
+    id,
   );
   return body.lines as string[];
 }
+const unmarked = (text: string[]) => !text.some((l) => l.includes("CHANGE") || l.includes("REVISED") || l.includes("已改") || l.includes("改單"));
 
 /** The board's card for this order, then its Edit, into the POS. */
 async function openEdit(page: Page, id: number): Promise<void> {
@@ -177,7 +180,7 @@ const sheet = (page: Page) => page.locator('[data-sheet="edit-confirm"]');
 
 /* ------------------------------------------------------------- flows -- */
 
-test("Edit on the card, add a dish: one change ticket with one + block", async ({ browser }) => {
+test("Edit on the card, add a dish: the order is replaced and a fresh full ticket prints, unmarked", async ({ browser }) => {
   const page = await signIn(browser);
   const order = await placeOrder(page);
   await printQueue(page);
@@ -203,42 +206,46 @@ test("Edit on the card, add a dish: one change ticket with one + block", async (
   await sheet(page).locator('[data-action="confirm-edit"]').click();
   await expect(page).toHaveURL(/\/kitchen$/);
 
-  const rev = await revisions(page, order.id);
-  expect(rev.revision).toBe(1);
-  expect(rev.changeTickets).toHaveLength(1);
-  const text = await changeTicketText(page, order.id, rev.changeTickets[0].id);
-  expect(text).toContain(`改單 CHANGE · ${order.orderNumber}`);
-  expect(text).toContain("+ 加 ADDED");
-  expect(text).not.toContain("- 減 REMOVED");
-  expect(text).not.toContain("改 CHANGED");
+  const state = await orderState(page, order.id);
+  expect(state.revision).toBe(1);
+  expect(state.items.map((l) => l.nameEn)).toContain("Egg Rolls");
+  const text = await ticketText(page, order.id);
+  expect(text.some((l) => l.includes("Egg Rolls"))).toBe(true);
+  expect(unmarked(text)).toBe(true);
 
-  // The card counts it, and the printer gets it.
-  await expect(page.locator(`article[data-order-id="${order.id}"] [data-change-count="1"]`)).toBeVisible();
-  expect(await printQueue(page)).toBeGreaterThanOrEqual(1);
-  expect((await revisions(page, order.id)).changeTickets[0].printedAt).not.toBeNull();
+  // The card carries no "edited" mark, and the printer gets one full ticket.
+  const card = page.locator(`article[data-order-id="${order.id}"]`);
+  await expect(card).toBeVisible();
+  await expect(card.locator("[data-change-count], [data-revision], [data-change-failed]")).toHaveCount(0);
+  await expect(card).not.toContainText("已改");
+  expect(await printQueue(page)).toBe(1);
 
-  // History: the row says 已改 ×1, and opening it shows the revision's diff.
+  // History: the row carries no 已改 pill and opens no edit history.
   await unlockHistory(page);
   await page.goto("/kitchen/history");
   const row = page.locator("li > button[aria-expanded]", { hasText: order.orderNumber }).first();
-  await expect(row.locator('[data-history-edited="1"]')).toBeVisible();
+  await expect(row).toBeVisible();
+  await expect(row.locator("[data-history-edited]")).toHaveCount(0);
+  await expect(row).not.toContainText("已改");
   await row.click();
   const past = page.locator(`article[data-order-id="${order.id}"]`);
-  await past.locator('[data-action="toggle-revisions"]').click();
-  await expect(past.locator('[data-revision-entry="1"] [data-block="added"]')).toContainText("春卷");
+  await expect(past).toBeVisible();
+  await expect(past.locator("[data-revisions], [data-revision]")).toHaveCount(0);
+  await expect(past).toContainText("春卷");
 
-  // 重印 offers the change ticket too; choosing it queues exactly one job.
+  // 重印 is the plain dialog: no "what to print" choice, one job, current contents.
   await page.goto("/kitchen");
-  await page.locator(`article[data-order-id="${order.id}"]`).getByRole("button", { name: /重印/ }).click();
+  await card.getByRole("button", { name: /重印/ }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.locator("[data-reprint-what]").getByText("改單 第1次").click();
+  await expect(dialog.locator("[data-reprint-what]")).toHaveCount(0);
   await dialog.locator('button[type="submit"]').click();
-  await expect(page.locator(`article[data-order-id="${order.id}"]`)).toContainText("已重印 ×1");
+  await expect(card).toContainText("已重印");
   expect(await printQueue(page)).toBe(1);
+  expect(unmarked(await ticketText(page, order.id))).toBe(true);
   await page.context().close();
 });
 
-test("remove a dish: a - block; a tray 餐盤 -> 半盤: a 改 block", async ({ browser }) => {
+test("remove a dish, resize a tray: the sheet shows - and 改 blocks; the ticket is simply current", async ({ browser }) => {
   const page = await signIn(browser);
   const order = await placeOrder(page, [{ ...BEEF, quantity: 1 }, TRAY]);
   await printQueue(page);
@@ -252,9 +259,10 @@ test("remove a dish: a - block; a tray 餐盤 -> 半盤: a 改 block", async ({ 
   await expect(sheet(page).locator('[data-block="removed"] li')).toHaveCount(1);
   await sheet(page).locator('[data-action="confirm-edit"]').click();
   await expect(page).toHaveURL(/\/kitchen$/);
-  let rev = await revisions(page, order.id);
-  expect(await changeTicketText(page, order.id, rev.changeTickets[0].id)).toContain("- 減 REMOVED");
-  await printQueue(page);
+  let text = await ticketText(page, order.id);
+  expect(text.some((l) => l.includes("Mongolian"))).toBe(false);
+  expect(unmarked(text)).toBe(true);
+  expect(await printQueue(page)).toBe(1);
 
   await openEdit(page, order.id);
   await showTicket(page);
@@ -269,14 +277,15 @@ test("remove a dish: a - block; a tray 餐盤 -> 半盤: a 改 block", async ({ 
   await expect(sheet(page).locator('[data-block="changed"]')).toContainText("餐盤 → 半盤");
   await sheet(page).locator('[data-action="confirm-edit"]').click();
   await expect(page).toHaveURL(/\/kitchen$/);
-  rev = await revisions(page, order.id);
-  const text = await changeTicketText(page, order.id, rev.changeTickets[0].id);
-  expect(text).toContain("改 CHANGED");
-  expect(text).toContain("餐盤 → 半盤");
+  expect((await orderState(page, order.id)).revision).toBe(2);
+  text = await ticketText(page, order.id);
+  expect(text.some((l) => l.includes("半盤") || l.includes("HALF"))).toBe(true);
+  expect(text.some((l) => l.includes("→"))).toBe(false);
+  expect(unmarked(text)).toBe(true);
   await page.context().close();
 });
 
-test("a double tap on Save is one edit and one change ticket", async ({ browser }) => {
+test("a double tap on Save is one edit and one ticket", async ({ browser }) => {
   const page = await signIn(browser);
   const order = await placeOrder(page);
   await printQueue(page);
@@ -288,16 +297,15 @@ test("a double tap on Save is one edit and one change ticket", async ({ browser 
   await expect(confirm).toBeEnabled();
   await confirm.dblclick();
   await expect(page).toHaveURL(/\/kitchen$/);
-  const rev = await revisions(page, order.id);
-  expect(rev.revision).toBe(1);
-  expect(rev.edits).toHaveLength(1);
-  expect(rev.changeTickets).toHaveLength(1);
+  const state = await orderState(page, order.id);
+  expect(state.revision).toBe(1);
+  expect(state.items.filter((l) => l.nameEn === "Egg Rolls")).toHaveLength(1);
   // One print job for it.
   expect(await printQueue(page)).toBe(1);
   await page.context().close();
 });
 
-test("an order that never reached a printer is replaced, with no change ticket", async ({ browser }) => {
+test("an order that never reached a printer is replaced; nothing extra prints", async ({ browser }) => {
   const page = await signIn(browser);
   const order = await placeOrder(page);
   await openEdit(page, order.id);
@@ -307,14 +315,12 @@ test("an order that never reached a printer is replaced, with no change ticket",
   await expect(sheet(page)).toContainText("此單還未列印");
   await sheet(page).locator('[data-action="confirm-edit"]').click();
   await expect(page).toHaveURL(/\/kitchen$/);
-  const rev = await revisions(page, order.id);
-  expect(rev.revision).toBe(1);
-  expect(rev.changeTickets).toHaveLength(0);
-  const receipt = await page.evaluate(
-    async (id) => (await fetch(`/api/kitchen/orders/${id}/ticket?copy=kitchen&format=text`, { cache: "no-store" })).json(),
-    order.id,
-  );
-  expect((receipt.lines as string[]).some((l) => l.includes("Egg Rolls"))).toBe(true);
+  expect((await orderState(page, order.id)).revision).toBe(1);
+  const receipt = await ticketText(page, order.id);
+  expect(receipt.some((l) => l.includes("Egg Rolls"))).toBe(true);
+  expect(unmarked(receipt)).toBe(true);
+  // The first (and only) ticket already carries the egg rolls.
+  expect(await printQueue(page)).toBe(1);
   await page.context().close();
 });
 
@@ -342,7 +348,7 @@ test("a second tablet saving the same order gets the lock error and Reopen", asy
   await approveEdit(second);
   await showTicket(second);
   await expect(second.locator("[data-ticket] [data-line]")).toHaveCount(3);
-  expect((await revisions(first, order.id)).revision).toBe(1);
+  expect((await orderState(first, order.id)).revision).toBe(1);
   await first.context().close();
   await second.context().close();
 });
@@ -417,8 +423,8 @@ test("the manager PIN: before Edit opens, again for another order, in place when
   await sheet(page).locator('[data-action="confirm-edit"]').click();
   await approveEdit(page);
   await expect(page).toHaveURL(/\/kitchen$/);
-  expect((await revisions(page, order.id)).revision).toBe(1);
-  expect((await revisions(page, other.id)).revision).toBe(0);
+  expect((await orderState(page, order.id)).revision).toBe(1);
+  expect((await orderState(page, other.id)).revision).toBe(0);
   expect(await printQueue(page)).toBe(1);
   await page.context().close();
 });

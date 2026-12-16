@@ -790,9 +790,7 @@ async function publishJobBody(
   if (jobKey && jobKey.includes(deliveryId)) return printJobUrl(jobKey);
 
   try {
-    // 改單: the body this delivery carries (a change ticket, or the full
-    // ticket at the revision it was first handed over at). Unedited orders
-    // come back unchanged.
+    // The body this delivery carries: the order as it is now.
     const body = await printBodyFor(tenant.tenantId, job, deliveryId);
 
     // PRE-RENDERED AT CREATION (lib/print/prerender.ts): the first piece may
@@ -1085,8 +1083,6 @@ export async function GET(
         timezone: tenant.timezone,
         copies: ticketCopies(),
         copyRoles: ticketCopyRoles(),
-        change: body.change,
-        revision: body.revision,
       },
       {
         format,

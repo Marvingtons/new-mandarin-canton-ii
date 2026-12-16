@@ -109,7 +109,6 @@ function fixtureOrder(taxRateBps: number | null): Order {
     createdAt: now.toISOString(),
     updatedAt: now.toISOString(),
     revision: 0,
-    editedAt: null,
     ticketRevision: null,
     changePending: false,
   };

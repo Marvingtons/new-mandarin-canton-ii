@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { OTHER_STATION, STATIONS, type Station } from "@/config/stations";
 import { useKitchenLive } from "@/components/kitchen/KitchenLive";
 import type { Order } from "@/lib/orders/types";
@@ -11,13 +11,6 @@ import { Dialog } from "@/components/kitchen/ui/Dialog";
 import Segmented from "@/components/kitchen/ui/Segmented";
 import ui from "@/components/kitchen/ui/ui.module.css";
 
-interface ChangeTicketChoice {
-  id: string;
-  toRevision: number;
-  printedAt: string | null;
-  failedAt: string | null;
-}
-
 /**
  * 重印, with the printer chosen. The printer that printed it is preselected
  * when it can print; when it is out of paper, open or offline and the other
@@ -26,17 +19,16 @@ interface ChangeTicketChoice {
  * so the everyday reprint is still one tap on "Reprint"; picking the other
  * printer is how staff route around one that is out of paper.
  *
- * 改單: an order that has had change tickets also offers each of them (newest
- * first): the stored ticket prints again, byte for byte. The full ticket stays
- * preselected, so the everyday reprint is unchanged.
+ * An edited order reprints as it is now: the ticket is always the current
+ * contents, unmarked (docs/edit-order.md).
  */
 export default function ReprintDialog({
   order,
   onReprint,
   onClose,
 }: {
-  order: Pick<Order, "orderNumber" | "station"> & Partial<Pick<Order, "id" | "changeCount" | "revision">>;
-  onReprint: (station: Station, changeTicketId?: string) => void;
+  order: Pick<Order, "orderNumber" | "station">;
+  onReprint: (station: Station) => void;
   onClose: () => void;
 }) {
   const t = useKT();
@@ -47,26 +39,6 @@ export default function ReprintDialog({
   };
   const switched = down(order.station) && !down(OTHER_STATION[order.station]);
   const [station, setStation] = useState<Station>(switched ? OTHER_STATION[order.station] : order.station);
-  const [what, setWhat] = useState<string>("full");
-  const [changes, setChanges] = useState<ChangeTicketChoice[]>([]);
-  // The board counts change tickets; History only knows the order was edited.
-  const hasChanges = ((order.changeCount ?? 0) > 0 || (order.revision ?? 0) > 0) && order.id !== undefined;
-  useEffect(() => {
-    if (!hasChanges) return;
-    const controller = new AbortController();
-    // The reprint view: the change ticket list only, which the board may
-    // read without the History unlock.
-    fetch(`/api/kitchen/orders/${order.id}/revisions?view=reprint`, { cache: "no-store", signal: controller.signal })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { changeTickets?: ChangeTicketChoice[] } | null) => {
-        // Only a ticket that printed or gave up can be printed again; a waiting one is still on its way.
-        setChanges((data?.changeTickets ?? []).filter((c) => c.printedAt || c.failedAt).slice(0, 3));
-      })
-      .catch(() => {
-        /* the full ticket is still offered */
-      });
-    return () => controller.abort();
-  }, [hasChanges, order.id]);
 
   return (
     <Dialog title={t("reprint.title", { number: order.orderNumber })} onClose={onClose}>
@@ -74,23 +46,9 @@ export default function ReprintDialog({
         className="flex flex-col gap-5"
         onSubmit={(e) => {
           e.preventDefault();
-          onReprint(station, what === "full" ? undefined : what);
+          onReprint(station);
         }}
       >
-        {changes.length > 0 && (
-          <fieldset className="flex flex-col gap-2" data-reprint-what>
-            <legend className="mb-2 text-staff-body font-semibold">{t("reprint.what")}</legend>
-            <Segmented
-              label={t("reprint.what")}
-              value={what}
-              onChange={setWhat}
-              options={[
-                { value: "full", label: t("reprint.full") },
-                ...changes.map((c) => ({ value: c.id, label: t("reprint.change", { n: c.toRevision }) })),
-              ]}
-            />
-          </fieldset>
-        )}
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-2 text-staff-body font-semibold">{t("reprint.which")}</legend>
           <Segmented

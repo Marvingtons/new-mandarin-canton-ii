@@ -5,30 +5,31 @@
  *
  * In the shape of verify:staff-orders: a real embedded Postgres with the real
  * schema.sql, the real repository, and the REAL route handlers (POS order
- * create, the edit route, the revisions route, the board's 重印, the
- * CloudPRNT poll / fetch / confirm). What it asserts (docs/edit-order.md):
+ * create, the edit route, the board's 重印, the CloudPRNT poll / fetch /
+ * confirm). What it asserts (docs/edit-order.md, as of 2026-12-16: an edit
+ * REPLACES the order; no change ticket, no history, no "edited" marks):
  *
- *   1. the save is one transaction: previous version snapshotted, current
- *      row rewritten, revision bumped, change ticket queued, and it PRINTS
- *      through the CloudPRNT path without moving the order's status
- *   2. idempotent on the edit token: a double tap is one revision, one ticket
+ *   1. the save is one transaction: the row rewritten, revision bumped, a
+ *      fresh full ticket queued, and it PRINTS through the CloudPRNT path
+ *      without moving the order's status; nothing is written to
+ *      order_revisions or order_change_tickets; the paper carries no
+ *      改單 / 已改 / REVISED mark
+ *   2. idempotent on the edit token: a double tap is one save, one ticket
  *   3. the optimistic lock: a stale tablet gets 409 conflict
  *   4. lunch is judged at the ORIGINAL order time
  *   5. untouched lines keep their stored price; new lines are priced fresh
- *   6. never handed over: the queued ticket is replaced, no change ticket
- *   7. handed over but unconfirmed: a change ticket, and retries of the first
- *      ticket render the ORIGINAL revision
- *   8. a waiting, never-offered change ticket is widened, not doubled;
- *      an offered one refuses the next edit until it prints
- *   9. a 重印 of a change ticket is byte-identical to the first print
- *  10. removed / size / note-only blocks; empty and no-change refusals;
- *      cancelled and long-done orders refused; a just-done order records
- *      without printing unless asked; a web order's staff note
- *  11. a change ticket that gives up is marked failed and found by the alert
- *  12. the revisions route reports each edit
+ *   6. never handed over: the queued ticket is replaced, nothing extra
+ *   7. handed over but unconfirmed: refused inside the delivery window; once
+ *      the window passes the retry itself carries the new contents
+ *   8. two edits before the printer collects: one fresh ticket, not two
+ *   9. a plain 重印 after an edit prints the current contents, unmarked
+ *  10. the confirm sheet's diff; empty and no-change refusals; cancelled and
+ *      long-done orders refused; a just-done order records without printing
+ *      unless asked; a web order gets no staff note
+ *  13. 九折 on or off is an edit; the fresh ticket's register copy shows it
  *  14. the manager PIN: no approval is a 403 and nothing is written; a wrong
- *      PIN leaves the order untouched; a right one writes a revision with
- *      approved_by; one order, one save, one tablet, 30 minutes
+ *      PIN leaves the order untouched; one order, one save, one tablet,
+ *      30 minutes; migration 022 up, again and down
  *
  * ⚠️ WINDOWS: PostgreSQL refuses to start under an administrative token; run
  * from a NON-ELEVATED shell.
@@ -71,7 +72,6 @@ interface Mods {
   webOrders: { POST: (r: Request) => Promise<Response> };
   otp: typeof import("../src/lib/otp/session");
   edit: { POST: (r: Request, ctx: Ctx) => Promise<Response> };
-  revisions: { GET: (r: Request, ctx: Ctx) => Promise<Response> };
   orderAction: { POST: (r: Request, ctx: Ctx) => Promise<Response> };
   print: {
     POST: (r: Request, ctx: { params: Promise<{ secret: string }> }) => Promise<Response>;
@@ -152,9 +152,8 @@ interface EditAnswer {
     revision?: number;
     duplicate?: boolean;
     replaced?: boolean;
-    changeTicketId?: string | null;
-    changeTicket?: { diff: { added: unknown[]; removed: unknown[]; changed: { fields: string[] }[]; unchangedCount: number }; fromRevision: number; revision: number } | null;
-    diff?: { added: unknown[]; removed: unknown[]; changed: { fields: string[] }[] };
+    reprinted?: boolean;
+    diff?: { added: unknown[]; removed: unknown[]; changed: { fields: string[] }[]; unchangedCount: number };
     totals?: { totalCents: number };
     print?: string;
     noChanges?: boolean;
@@ -260,12 +259,16 @@ async function drain(m: Mods): Promise<number> {
 async function deliveryText(m: Mods, orderId: number, token: string): Promise<string[]> {
   const order = (await m.repo.getOrderById(TENANT, orderId))!;
   const body = await m.repo.printBodyFor(TENANT, order, token);
-  const svg = await m.render.composeTicketSvg(body.order, {
-    timezone: TIMEZONE,
-    change: body.change,
-    revision: body.revision,
-  });
+  const svg = await m.render.composeTicketSvg(body.order, { timezone: TIMEZONE });
   return svg.lines.map((l) => l.text);
+}
+/** No 改單 CHANGE band, no 已改 REVISED chip: the paper never says "edited". */
+const unmarked = (text: string[]) => !text.some((t) => t.includes("CHANGE") || t.includes("REVISED") || t.includes("已改") || t.includes("改單"));
+/** The tables the old design wrote. Must stay empty. */
+async function historyRows(m: Mods, orderId: number): Promise<number> {
+  const a = await q(m, "select count(*)::int as n from order_revisions where order_id = $1", [orderId]);
+  const b = await q(m, "select count(*)::int as n from order_change_tickets where order_id = $1", [orderId]);
+  return a.rows[0].n + b.rows[0].n;
 }
 
 async function reset(m: Mods): Promise<void> {
@@ -278,7 +281,7 @@ const q = (m: Mods, sql: string, params: unknown[] = []) => m.pool.ordersPool().
 /* ------------------------------------------------------------ scenarios -- */
 
 async function s1_transaction(m: Mods): Promise<void> {
-  console.log("\n1. one transaction; the change ticket prints; status does not move");
+  console.log("\n1. one transaction; a fresh full ticket prints; status does not move; no history");
   await reset(m);
   const id = await place(m, [line(m, "beef-broccoli", undefined, 2), line(m, "mandarin-special", "party-tray")]);
   check("the first ticket prints", (await drain(m)) === 1);
@@ -287,36 +290,30 @@ async function s1_transaction(m: Mods): Promise<void> {
 
   const res = await edit(m, id, 0, [...loaded(before), line(m, "egg-rolls", undefined, 2)]);
   check("the edit saves", res.status === 200 && res.body.ok && res.body.revision === 1, JSON.stringify(res.body).slice(0, 200));
-  check("one + block, nothing else", res.body.changeTicket?.diff.added.length === 1 && res.body.changeTicket.diff.removed.length === 0 && res.body.changeTicket.diff.changed.length === 0);
-  check("其餘不變 counts the 3 untouched dishes", res.body.changeTicket?.diff.unchangedCount === 3);
+  check("it answers with the diff for the POS (one + line) and reprinted", res.body.diff?.added.length === 1 && res.body.diff.removed.length === 0 && res.body.reprinted === true);
 
   const after = (await m.repo.getOrderById(TENANT, id))!;
-  const { rows: revs } = await q(m, "select revision, items, totals, actor, diff from order_revisions where order_id = $1", [id]);
-  check("the previous version is in order_revisions as revision 0", revs.length === 1 && revs[0].revision === 0 && JSON.stringify(revs[0].items) === JSON.stringify(before.items));
-  check("the snapshot keeps the old totals and the actor", revs[0]?.totals.totalCents === before.totals.totalCents && revs[0]?.actor === "kitchen");
-  check("orders holds the current version, revision 1, edited_at set", after.revision === 1 && after.items.length === 3 && after.editedAt !== null);
+  check("nothing in order_revisions or order_change_tickets", (await historyRows(m, id)) === 0);
+  check("orders holds the new contents, revision 1", after.revision === 1 && after.items.length === 3);
   check("the order number never changes", after.orderNumber === before.orderNumber);
   check("status stays ACCEPTED", after.status === "ACCEPTED");
-  check("a change ticket is pending", after.changePending);
+  check("a 重印 copy is pending, no change ticket", after.reprintPending && !after.changePending);
 
   const token = await poll(m);
-  check("the printer is offered the change ticket", token !== null);
+  check("the printer is offered the fresh ticket", token !== null);
   const text = await deliveryText(m, id, token!);
-  check("it prints 改單 CHANGE · <number>", text.includes(`改單 CHANGE · ${after.orderNumber}`), text.slice(0, 3).join(" | "));
-  check("with a + 加 ADDED block", text.includes("+ 加 ADDED"));
-  check("and no - or 改 block", !text.includes("- 減 REMOVED") && !text.includes("改 CHANGED"));
-  check("其餘不變 OTHER 3 ITEMS UNCHANGED", text.includes("其餘不變 OTHER 3 ITEMS UNCHANGED"));
+  check("it is a plain full ticket under the same number", text.includes(after.orderNumber), text.slice(0, 3).join(" | "));
+  check("with the egg rolls on it", text.some((t) => t.includes("Egg Rolls")));
+  check("and no 改單 / 已改 / REVISED anywhere", unmarked(text), text.join(" | ").slice(0, 200));
   await fetchBody(m, token!);
   await confirm(m, token!);
   const printed = (await m.repo.getOrderById(TENANT, id))!;
-  check("confirmed: no change pending, status still ACCEPTED", !printed.changePending && printed.status === "ACCEPTED");
+  check("confirmed: nothing pending, status still ACCEPTED", !printed.reprintPending && printed.status === "ACCEPTED");
   check("nothing more is offered", (await poll(m)) === null);
-  const { rows: ct } = await q(m, "select printed_at, from_revision, to_revision from order_change_tickets where order_id = $1", [id]);
-  check("the change ticket row says printed, 0 -> 1", ct.length === 1 && ct[0].printed_at !== null && ct[0].from_revision === 0 && ct[0].to_revision === 1);
 }
 
 async function s2_idempotency(m: Mods): Promise<void> {
-  console.log("\n2. a double tap is one revision and one change ticket");
+  console.log("\n2. a double tap is one save and one ticket");
   await reset(m);
   const id = await place(m, [line(m, "beef-broccoli")]);
   await drain(m);
@@ -337,10 +334,8 @@ async function s2_idempotency(m: Mods): Promise<void> {
   cookie = board;
   const jr = (await retry.json()) as EditAnswer["body"];
   check("a later retry of the same token is the same save, not a conflict", retry.status === 200 && jr.duplicate === true && jr.revision === 1);
-  const { rows: revs } = await q(m, "select count(*)::int as n from order_revisions where order_id = $1", [id]);
-  const { rows: cts } = await q(m, "select count(*)::int as n from order_change_tickets where order_id = $1", [id]);
-  check("one revision row", revs[0].n === 1, `${revs[0].n}`);
-  check("one change ticket", cts[0].n === 1, `${cts[0].n}`);
+  const { rows } = await q(m, "select revision, last_edit_token from orders where id = $1", [id]);
+  check("revision 1, the token kept on the row", rows[0].revision === 1 && rows[0].last_edit_token === "pos-edit:double-tap-token-1", JSON.stringify(rows[0]));
   check("one print job results", (await drain(m)) === 1);
 }
 
@@ -356,8 +351,8 @@ async function s3_lock(m: Mods): Promise<void> {
   check("the second gets 409 conflict", second.status === 409 && second.body.code === "conflict", `${second.status} ${second.body.code}`);
   const stalePreview = await edit(m, id, 0, [...loaded(order), line(m, "hot-sour-soup")], { dryRun: true });
   check("its confirm sheet (dry run) says so too, never a diff against a version it did not load", stalePreview.status === 409 && stalePreview.body.code === "conflict");
-  const { rows } = await q(m, "select count(*)::int as n from order_revisions where order_id = $1", [id]);
-  check("only one revision exists", rows[0].n === 1);
+  const after = (await m.repo.getOrderById(TENANT, id))!;
+  check("the order is at revision 1 with the first tablet's dish", after.revision === 1 && after.items.some((l) => l.itemId === "egg-rolls") && !after.items.some((l) => l.itemId === "hot-sour-soup"));
 }
 
 async function s4_lunch(m: Mods): Promise<void> {
@@ -408,6 +403,7 @@ async function s5_storedPrices(m: Mods): Promise<void> {
   check("totals are the sum, with tax", after.totals.subtotalCents === subtotal && after.totals.taxCents === Math.round((subtotal * 875) / 10_000));
   const tampered = await edit(m, id, 1, [{ ...loaded(after)[0], unitCents: 1 } as unknown as Line]);
   check("a line carrying a price is a hard 400", tampered.status === 400);
+  await drain(m);
   const moved = loaded(after);
   moved[0] = { ...moved[0], sizeId: "party-tray", modifierIds: [] };
   const resized = await edit(m, id, 1, moved);
@@ -422,13 +418,12 @@ async function s6_unprinted(m: Mods): Promise<void> {
   const order = (await m.repo.getOrderById(TENANT, id))!;
   check("no body was ever offered (ticket_revision null)", order.ticketRevision === null);
   const res = await edit(m, id, 0, [...loaded(order), line(m, "egg-rolls")]);
-  check("saved as a replace, no change ticket", res.status === 200 && res.body.replaced === true && !res.body.changeTicket);
-  const { rows } = await q(m, "select count(*)::int as n from order_change_tickets where order_id = $1", [id]);
-  check("no change ticket row", rows[0].n === 0);
+  check("saved as a replace, nothing extra queued", res.status === 200 && res.body.replaced === true && res.body.reprinted === false);
+  check("no 重印 pending", !(await m.repo.getOrderById(TENANT, id))!.reprintPending);
   const token = await poll(m);
   const text = await deliveryText(m, id, token!);
   check("the first ticket the kitchen sees already has the egg rolls", text.some((t) => t.includes("Egg Rolls")), text.join(" | ").slice(0, 200));
-  check("and is a normal ticket, not a change ticket", !text.some((t) => t.includes("CHANGE")));
+  check("and is a normal, unmarked ticket", unmarked(text));
   await fetchBody(m, token!);
   await confirm(m, token!);
   check("exactly one paper ticket", (await poll(m)) === null);
@@ -440,37 +435,37 @@ async function s6_unprinted(m: Mods): Promise<void> {
   const f = (await m.repo.getOrderById(TENANT, failed))!;
   check("a failed order had been handed over", t1 !== null && f.ticketRevision === 0);
   const fr = await edit(m, failed, 0, [...loaded(f), line(m, "egg-rolls")]);
-  check("its edit replaces, no change ticket", fr.status === 200 && fr.body.replaced === true && !fr.body.changeTicket);
+  check("its edit replaces, nothing extra queued", fr.status === 200 && fr.body.replaced === true && fr.body.reprinted === false);
   await m.orderAction.POST(kitchenRequest(`/api/kitchen/orders/${failed}`, { method: "POST", body: JSON.stringify({ action: "reprint" }) }), ctx(failed));
   const rt = await poll(m);
   const rtext = rt ? await deliveryText(m, failed, rt) : [];
-  check("the 重印 prints the current contents", rtext.some((t) => t.includes("Egg Rolls")) && !rtext.some((t) => t.includes("CHANGE")));
+  check("the 重印 prints the current contents, unmarked", rtext.some((t) => t.includes("Egg Rolls")) && unmarked(rtext));
 }
 
 async function s7_handedOver(m: Mods): Promise<void> {
-  console.log("\n7. handed over, not confirmed: change ticket; the first ticket's retry stays at revision 0");
+  console.log("\n7. handed over, not confirmed: refused in the window; after it, the retry carries the new contents");
   await reset(m);
   const id = await place(m, [line(m, "beef-broccoli")]);
   const first = await poll(m);
   const order = (await m.repo.getOrderById(TENANT, id))!;
   check("the first ticket is out (ticket_revision 0)", first !== null && order.ticketRevision === 0);
-  const res = await edit(m, id, 0, [...loaded(order), line(m, "egg-rolls")]);
-  check("the edit makes a change ticket, not a replace", res.status === 200 && res.body.replaced === false && !!res.body.changeTicket, JSON.stringify(res.body).slice(0, 160));
-  // The first delivery's window passes unconfirmed: the poll re-offers IT.
+  const held = await edit(m, id, 0, [...loaded(order), line(m, "egg-rolls")]);
+  check("inside the delivery window the edit is refused (409 change_printing)", held.status === 409 && held.body.code === "change_printing", `${held.status} ${held.body.code}`);
+  // The window passes unconfirmed: the printer never took it.
   await q(m, "update orders set print_delivery_expires_at = now() - interval '1 second' where id = $1", [id]);
+  const res = await edit(m, id, 0, [...loaded(order), line(m, "egg-rolls")]);
+  check("after the window the edit saves as a replace (the retry carries it)", res.status === 200 && res.body.replaced === true && res.body.reprinted === false, JSON.stringify(res.body).slice(0, 160));
   const retry = await poll(m);
   const text = await deliveryText(m, id, retry!);
-  check("the retry is the first ticket, not the change", !text.some((t) => t.includes("CHANGE")));
-  check("and renders revision 0: no egg rolls", !text.some((t) => t.includes("Egg Rolls")), text.join(" | ").slice(0, 200));
+  check("the retry renders the current contents: egg rolls on it", text.some((t) => t.includes("Egg Rolls")), text.join(" | ").slice(0, 200));
+  check("unmarked", unmarked(text));
   await fetchBody(m, retry!);
   await confirm(m, retry!);
-  const next = await poll(m);
-  const changeText = next ? await deliveryText(m, id, next) : [];
-  check("after it prints, the change ticket is offered", changeText.includes("+ 加 ADDED"));
+  check("exactly one ticket in all", (await poll(m)) === null);
 }
 
-async function s8_merge(m: Mods): Promise<void> {
-  console.log("\n8. a waiting change ticket is widened; an offered one holds the next edit");
+async function s8_twoEdits(m: Mods): Promise<void> {
+  console.log("\n8. two edits before the printer collects: one fresh ticket, not two");
   await reset(m);
   const id = await place(m, [line(m, "beef-broccoli")]);
   await drain(m);
@@ -478,63 +473,65 @@ async function s8_merge(m: Mods): Promise<void> {
   const e1 = await edit(m, id, 0, [...loaded(o0), line(m, "egg-rolls")]);
   const o1 = (await m.repo.getOrderById(TENANT, id))!;
   const e2 = await edit(m, id, 1, [...loaded(o1), line(m, "hot-sour-soup")]);
-  check("two edits saved", e1.status === 200 && e2.status === 200, `${e2.status} ${e2.body.code}`);
-  const { rows } = await q(m, "select from_revision, to_revision, payload from order_change_tickets where order_id = $1", [id]);
-  check("one change ticket, widened 0 -> 2", rows.length === 1 && rows[0].from_revision === 0 && rows[0].to_revision === 2);
-  check("it adds both dishes", rows[0]?.payload.diff.added.length === 2);
-  const o2 = (await m.repo.getOrderById(TENANT, id))!;
-  const back = await edit(m, id, 2, loaded(o2).slice(0, 1));
-  const { rows: gone } = await q(m, "select count(*)::int as n from order_change_tickets where order_id = $1", [id]);
-  check("edited back to what the kitchen has: the waiting ticket is dropped", back.status === 200 && gone[0].n === 0 && !(await m.repo.getOrderById(TENANT, id))!.changePending);
+  check("two edits saved, both reprinted", e1.status === 200 && e2.status === 200 && e1.body.reprinted === true && e2.body.reprinted === true, `${e2.status} ${e2.body.code}`);
+  const { rows } = await q(m, "select count(*)::int as n from print_deliveries where order_id = $1 and reason = 'manual_reprint'", [id]);
+  check("one 重印 request row, not two", rows[0].n === 1, `${rows[0].n}`);
+  const token = await poll(m);
+  const text = await deliveryText(m, id, token!);
+  check("the one ticket carries both dishes", text.some((t) => t.includes("Egg Rolls")) && text.some((t) => t.includes("Hot") || t.includes("Sour")), text.join(" | ").slice(0, 240));
+  await fetchBody(m, token!);
+  await confirm(m, token!);
+  check("nothing more", (await poll(m)) === null);
 
-  const o3 = (await m.repo.getOrderById(TENANT, id))!;
-  await edit(m, id, 3, [...loaded(o3), line(m, "egg-rolls")]);
+  // A 重印 copy in flight holds the next edit, like the first ticket does.
+  const o2 = (await m.repo.getOrderById(TENANT, id))!;
+  await edit(m, id, 2, [...loaded(o2), line(m, "egg-rolls")]);
   const offered = await poll(m);
-  const o4 = (await m.repo.getOrderById(TENANT, id))!;
-  const held = await edit(m, id, 4, [...loaded(o4), line(m, "hot-sour-soup")]);
-  check("an offered change ticket refuses the next edit (409 change_printing)", offered !== null && held.status === 409 && held.body.code === "change_printing", `${held.status} ${held.body.code}`);
+  const o3 = (await m.repo.getOrderById(TENANT, id))!;
+  const busy = await edit(m, id, 3, loaded(o3).slice(0, 1));
+  check("an offered copy refuses the next edit (409 change_printing)", offered !== null && busy.status === 409 && busy.body.code === "change_printing", `${busy.status} ${busy.body.code}`);
   await fetchBody(m, offered!);
   await confirm(m, offered!);
-  const after = await edit(m, id, 4, [...loaded(o4), line(m, "hot-sour-soup")]);
-  check("once it prints, the next edit makes a new ticket from revision 4", after.status === 200 && after.body.changeTicket?.fromRevision === 4);
+  const after = await edit(m, id, 3, loaded(o3).slice(0, 1));
+  check("once it prints, the next edit queues another fresh ticket", after.status === 200 && after.body.reprinted === true);
+  check("still nothing in the history tables", (await historyRows(m, id)) === 0);
 }
 
-async function s9_reprintChange(m: Mods): Promise<void> {
-  console.log("\n9. a 重印 of a change ticket is byte-identical");
+async function s9_reprint(m: Mods): Promise<void> {
+  console.log("\n9. a plain 重印 after an edit prints the current contents, unmarked");
   await reset(m);
   const id = await place(m, [line(m, "beef-broccoli", undefined, 2), line(m, "mandarin-special", "party-tray")]);
   await drain(m);
   const o = (await m.repo.getOrderById(TENANT, id))!;
   const lines = loaded(o);
   lines[0].quantity = 3;
-  const res = await edit(m, id, 0, lines);
+  await edit(m, id, 0, lines);
   const first = await printNext(m);
-  check("the change ticket prints", first !== null);
+  check("the fresh ticket prints", first !== null);
   const rep = await m.orderAction.POST(
-    kitchenRequest(`/api/kitchen/orders/${id}`, { method: "POST", body: JSON.stringify({ action: "reprint", changeTicketId: res.body.changeTicketId }) }),
-    ctx(id),
-  );
-  check("staff ask for it again", rep.status === 200, `${rep.status}`);
-  const again = await printNext(m);
-  check("the reprint's bytes equal the first print's", !!again && !!first && again.bytes.equals(first.bytes), `${first?.bytes.length} vs ${again?.bytes.length}`);
-  const full = await m.orderAction.POST(
     kitchenRequest(`/api/kitchen/orders/${id}`, { method: "POST", body: JSON.stringify({ action: "reprint" }) }),
     ctx(id),
   );
-  const fullJob = await poll(m);
-  const fullText = fullJob ? await deliveryText(m, id, fullJob) : [];
-  check("a plain 重印 still prints the full ticket, marked 已改 REVISED", full.status === 200 && fullText.some((t) => t.includes("已改")) && !fullText.some((t) => t.includes("CHANGE")));
+  check("staff ask for a copy", rep.status === 200, `${rep.status}`);
+  const job = await poll(m);
+  const text = job ? await deliveryText(m, id, job) : [];
+  check("the copy has the new quantity and no 已改 chip", text.some((t) => t.includes("3")) && unmarked(text), text.join(" | ").slice(0, 200));
+  const stale = await m.orderAction.POST(
+    kitchenRequest(`/api/kitchen/orders/${id}`, { method: "POST", body: JSON.stringify({ action: "reprint", changeTicketId: "00000000-0000-4000-8000-000000000000" }) }),
+    ctx(id),
+  );
+  check("the old changeTicketId field is no longer accepted", stale.status === 400, `${stale.status}`);
 }
 
 async function s10_cases(m: Mods): Promise<void> {
-  console.log("\n10. the blocks, the refusals, done orders, web orders");
+  console.log("\n10. the confirm sheet's diff, the refusals, done orders, web orders");
   await reset(m);
   const id = await place(m, [line(m, "beef-broccoli", undefined, 2, "加辣"), line(m, "mandarin-special", "party-tray")]);
   await drain(m);
   const o = (await m.repo.getOrderById(TENANT, id))!;
 
   const removed = await edit(m, id, 0, loaded(o).slice(1), { dryRun: true });
-  check("dry run: remove one line gives one - block, nothing written", removed.status === 200 && removed.body.diff?.removed.length === 1 && removed.body.print === "change" && (await m.repo.getOrderById(TENANT, id))!.revision === 0);
+  check("dry run: remove one line gives one - block, print 'reprint', nothing written", removed.status === 200 && removed.body.diff?.removed.length === 1 && removed.body.print === "reprint" && (await m.repo.getOrderById(TENANT, id))!.revision === 0);
   const sized = loaded(o);
   sized[1] = { ...sized[1], sizeId: "half-tray" };
   const size = await edit(m, id, 0, sized, { dryRun: true });
@@ -542,8 +539,12 @@ async function s10_cases(m: Mods): Promise<void> {
   const noted = loaded(o);
   noted[0] = { ...noted[0], specialInstructions: "走辣" };
   const note = await edit(m, id, 0, noted);
-  check("a note-only edit saves", note.status === 200);
-  check("and its change ticket is just the 改 note line", note.body.changeTicket?.diff.changed.length === 1 && note.body.changeTicket.diff.changed[0].fields.join() === "note" && note.body.changeTicket.diff.added.length === 0);
+  check("a note-only edit saves and queues a fresh ticket", note.status === 200 && note.body.reprinted === true);
+  const nt = await poll(m);
+  const ntext = nt ? await deliveryText(m, id, nt) : [];
+  check("the fresh ticket carries the new note", ntext.some((t) => t.includes("走辣")) && !ntext.some((t) => t.includes("加辣")), ntext.join(" | ").slice(0, 200));
+  await fetchBody(m, nt!);
+  await confirm(m, nt!);
 
   const o1 = (await m.repo.getOrderById(TENANT, id))!;
   const same = await edit(m, id, 1, loaded(o1));
@@ -555,11 +556,12 @@ async function s10_cases(m: Mods): Promise<void> {
   await drain(m);
   const done = (await m.repo.getOrderById(TENANT, id))!;
   const quiet = await edit(m, id, 1, [...loaded(done), line(m, "egg-rolls")]);
-  check("a just-done order saves without a change ticket", quiet.status === 200 && !quiet.body.changeTicket && !(await m.repo.getOrderById(TENANT, id))!.changePending);
+  check("a just-done order saves without printing", quiet.status === 200 && quiet.body.reprinted === false && !(await m.repo.getOrderById(TENANT, id))!.reprintPending);
+  check("  (the old printChange flag is refused)", (await edit(m, id, 2, loaded(done), { printChange: true })).status === 400);
   const d2 = (await m.repo.getOrderById(TENANT, id))!;
-  const loud = await edit(m, id, 2, [...loaded(d2), line(m, "hot-sour-soup")], { printChange: true });
-  check("unless staff ask to print it", loud.status === 200 && !!loud.body.changeTicket);
-  await drain(m);
+  const loud = await edit(m, id, 2, [...loaded(d2), line(m, "hot-sour-soup")], { printTicket: true });
+  check("unless staff ask to print it", loud.status === 200 && loud.body.reprinted === true);
+  check("then one ticket prints", (await drain(m)) === 1);
   check("a done order stays COMPLETED", (await m.repo.getOrderById(TENANT, id))!.status === "COMPLETED");
   await q(m, "update orders set done_at = now() - interval '31 minutes' where id = $1", [id]);
   const stale = await edit(m, id, 3, [...loaded((await m.repo.getOrderById(TENANT, id))!), line(m, "egg-rolls")]);
@@ -586,76 +588,17 @@ async function s10_cases(m: Mods): Promise<void> {
   const wb = (await web.json()) as { ok: boolean; orderNumber: string };
   const { rows } = await q(m, "select id from orders where order_number = $1 and tenant_id = $2", [wb.orderNumber, TENANT]);
   const webId = Number(rows[0].id);
+  await drain(m);
   const w = (await m.repo.getOrderById(TENANT, webId))!;
-  const was = (w.totals.totalCents / 100).toFixed(2);
   const we = await edit(m, webId, 0, [...loaded(w), line(m, "egg-rolls")]);
   const w1 = (await m.repo.getOrderById(TENANT, webId))!;
   check("a web order is editable", we.status === 200, `${we.status} ${we.body.code}`);
-  check(`its staff note says "edited by staff, was $${was}"`, (w1.staffNote ?? "").includes(`edited by staff, was $${was}`), w1.staffNote ?? "none");
-  check("the staff note is not on the paper", !(await deliveryText(m, webId, (await poll(m)) ?? "")).some((t) => t.includes("edited by staff")));
-}
-
-async function s11_failure(m: Mods): Promise<void> {
-  console.log("\n11. a change ticket that never prints is marked failed and alerted on");
-  await reset(m);
-  const id = await place(m, [line(m, "beef-broccoli")]);
-  await drain(m);
-  const o = (await m.repo.getOrderById(TENANT, id))!;
-  await edit(m, id, 0, [...loaded(o), line(m, "egg-rolls")]);
-  for (let i = 0; i < 8; i++) {
-    const t = await poll(m);
-    if (!t) break;
-    await q(m, "update orders set print_delivery_expires_at = now() - interval '1 second' where id = $1", [id]);
-  }
-  const after = (await m.repo.getOrderById(TENANT, id))!;
-  const { rows } = await q(m, "select failed_at, printed_at from order_change_tickets where order_id = $1", [id]);
-  check("the change ticket is marked failed", rows[0]?.failed_at !== null && rows[0]?.printed_at === null);
-  check("the order keeps its status (PRINTED), no change pending", after.status === "PRINTED" && !after.changePending, after.status);
-  const board = await m.repo.listActiveOrders(TENANT, o.businessDate);
-  const card = board.find((x) => x.id === id);
-  check("the board card says the change failed, 改 ×1", card?.changeFailed === true && card.changeCount === 1);
-  const due = await m.repo.findUnprintedChangeTickets(TENANT, 120, o.businessDate);
-  check("the alert sweep finds it", due.length === 1 && due[0].failed);
-  check("and claims it once", (await m.repo.markChangeTicketAlerted(TENANT, due[0].id)) && !(await m.repo.markChangeTicketAlerted(TENANT, due[0].id)));
-}
-
-async function s12_revisions(m: Mods): Promise<void> {
-  console.log("\n12. the revisions route");
-  await reset(m);
-  const id = await place(m, [line(m, "beef-broccoli")]);
-  await drain(m);
-  const o = (await m.repo.getOrderById(TENANT, id))!;
-  await edit(m, id, 0, [...loaded(o), line(m, "egg-rolls")]);
-  await drain(m);
-  const o1 = (await m.repo.getOrderById(TENANT, id))!;
-  await edit(m, id, 1, loaded(o1).slice(1));
-  // 歷史 is manager-only: locked, the full view is a 401; the board's 重印
-  // view (the change ticket list) still answers.
-  const locked = await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions`), ctx(id));
-  check("locked: the full view is a 401 manager_locked", locked.status === 401 && ((await locked.json()) as { code?: string }).code === "manager_locked");
-  const reprint = await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions?view=reprint`), ctx(id));
-  const reprintBody = (await reprint.json()) as { changeTickets?: { id: string; toRevision: number }[]; edits?: unknown };
-  check("locked: the 重印 view lists the two change tickets, nothing else", reprint.status === 200 && reprintBody.changeTickets?.length === 2 && reprintBody.edits === undefined);
-  const board = cookie;
-  const unlock = await m.manager.POST(
-    kitchenRequest("/api/kitchen/manager", { method: "POST", body: JSON.stringify({ pin: "2468" }) }),
-  );
-  cookie = `${board}; ${(unlock.headers.get("set-cookie") ?? "").split(";")[0]}`;
-  const res = await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions`), ctx(id));
-  cookie = board;
-  const body = (await res.json()) as { ok: boolean; revision: number; edits: { revision: number; diff: { added: unknown[]; removed: unknown[] } }[]; original: { items: unknown[] }; changeTickets: unknown[] };
-  check("200, revision 2, two edits newest first", res.status === 200 && body.revision === 2 && body.edits.map((e) => e.revision).join() === "2,1");
-  check("edit 1 added, edit 2 removed", body.edits[1].diff.added.length === 1 && body.edits[0].diff.removed.length === 1);
-  check("the original is the order as placed", body.original.items.length === 1);
-  check("two change tickets listed", body.changeTickets.length === 2);
-  const unauth = await m.revisions.GET(new Request(`http://localhost/api/kitchen/orders/${id}/revisions`), ctx(id));
-  check("no session: 401", unauth.status === 401);
-  const noSession = await m.edit.POST(new Request(`http://localhost/api/kitchen/orders/${id}/edit`, { method: "POST", body: "{}" }), ctx(id));
-  check("edit without a session: 401", noSession.status === 401);
+  check("no 'edited by staff' note is appended", !(w1.staffNote ?? "").includes("edited by staff"), w1.staffNote ?? "none");
+  check("the fresh ticket is unmarked", unmarked(await deliveryText(m, webId, (await poll(m)) ?? "")));
 }
 
 async function s13_discount(m: Mods): Promise<void> {
-  console.log("\n13. 九折 on or off is an edit; it prints on the register copy only");
+  console.log("\n13. 九折 on or off is an edit; the fresh ticket's register copy shows it");
   await reset(m);
   const id = await place(m, [line(m, "beef-broccoli", undefined, 2)]);
   check("the first ticket prints", (await drain(m)) === 1);
@@ -674,51 +617,34 @@ async function s13_discount(m: Mods): Promise<void> {
   );
 
   const on = await edit(m, id, 0, loaded(before), { discount: "10off" });
-  const onTicket = on.body.changeTicket as unknown as { diff: { added: unknown[]; removed: unknown[]; changed: unknown[] }; discount?: { afterCents: number; beforeCents: number } } | null;
-  check(
-    "turning 九折 on alone saves and queues a change ticket that carries only the discount",
-    on.status === 200 && !!onTicket && onTicket.diff.added.length === 0 && onTicket.diff.removed.length === 0 &&
-      onTicket.diff.changed.length === 0 && onTicket.discount?.afterCents === halfUp(sub, 1000),
-    JSON.stringify(on.body).slice(0, 240),
-  );
+  check("turning 九折 on alone saves and queues a fresh ticket", on.status === 200 && on.body.reprinted === true, JSON.stringify(on.body).slice(0, 240));
   const after = (await m.repo.getOrderById(TENANT, id))!;
   check("the order's totals carry the discount", after.totals.discountCents === halfUp(sub, 1000) && after.totals.subtotalCents === sub);
 
   const token = await poll(m);
-  check("the change ticket is offered", token !== null);
+  check("the ticket is offered", token !== null);
   const body = await m.repo.printBodyFor(TENANT, after, token!);
-  const opts = { timezone: TIMEZONE, copies: 2, copyRoles: ["kitchen", "register"] as ("kitchen" | "register")[], change: body.change, revision: body.revision };
-  const plan = m.render.effectiveCopyPlan(opts);
-  check("its job prints ONE copy, the register copy", plan.copies === 1 && plan.copyRoles?.join() === "register", JSON.stringify(plan.copyRoles));
-  const composed = await m.render.composeTicketSvg(body.order, opts);
+  const composed = await m.render.composeTicketSvg(body.order, { timezone: TIMEZONE, copies: 2, copyRoles: ["kitchen", "register"] });
   const text = composed.lines.map((l) => l.text);
   check(
-    "the register copy says 九折 10% off with the amount and the new total",
-    composed.money.length === 1 && composed.money[0].role === "register" && text.includes("九折 10% off") &&
-      text.includes(`-$${(halfUp(sub, 1000) / 100).toFixed(2)}`),
+    "both copies print; the register copy carries the 九折 line and the discounted total",
+    composed.money.length === 2 && composed.money[1].role === "register" && composed.money[1].totals?.discount === halfUp(sub, 1000) &&
+      text.some((t) => t.includes("九折")) && text.includes(`-$${(halfUp(sub, 1000) / 100).toFixed(2)}`),
     text.join(" | ").slice(-300),
   );
+  check("unmarked", unmarked(text));
   await fetchBody(m, token!);
   await confirm(m, token!);
 
-  // A dish change while 九折 is on: a normal two-copy change ticket.
+  // A dish change while 九折 is on keeps the discount, on the new subtotal.
   const dish = await edit(m, id, 1, [...loaded(after), line(m, "egg-rolls")], { discount: "10off" });
-  const dishTicket = dish.body.changeTicket as unknown as { discount?: unknown } | null;
-  check("adding a dish with 九折 kept on is a normal change ticket, no discount line", dish.status === 200 && !!dishTicket && dishTicket.discount === undefined);
   const after2 = (await m.repo.getOrderById(TENANT, id))!;
   check(
-    "the discount follows the new subtotal",
-    after2.totals.discountCents === halfUp(after2.totals.subtotalCents, 1000),
+    "adding a dish with 九折 kept on: the discount follows the new subtotal",
+    dish.status === 200 && after2.totals.discountCents === halfUp(after2.totals.subtotalCents, 1000),
     JSON.stringify(after2.totals),
   );
-  const t2 = await poll(m);
-  const body2 = await m.repo.printBodyFor(TENANT, after2, t2!);
-  check(
-    "and keeps its kitchen copy",
-    m.render.effectiveCopyPlan({ timezone: TIMEZONE, copies: 2, copyRoles: ["kitchen", "register"], change: body2.change }).copies === 2,
-  );
-  await fetchBody(m, t2!);
-  await confirm(m, t2!);
+  await drain(m);
 
   // A tablet still on the page from before 九折 sends no flag at all: that
   // must KEEP the discount. Only an explicit null takes it off.
@@ -731,29 +657,15 @@ async function s13_discount(m: Mods): Promise<void> {
   check("only null means off: an empty string is a 400", badOff.status === 400);
 
   const off = await edit(m, id, 2, loaded(after2), { discount: null });
-  const offTicket = off.body.changeTicket as unknown as { discount?: { afterCents: number; beforeCents: number } } | null;
-  check(
-    "turning 九折 off alone is an edit too",
-    off.status === 200 && offTicket?.discount?.afterCents === 0 && offTicket.discount.beforeCents === after2.totals.discountCents,
-    JSON.stringify(off.body).slice(0, 200),
-  );
+  check("turning 九折 off alone is an edit too", off.status === 200 && off.body.reprinted === true, JSON.stringify(off.body).slice(0, 200));
   const after3 = (await m.repo.getOrderById(TENANT, id))!;
   check("and the order is back to full price", after3.totals.discountCents === undefined && after3.totals.taxCents === halfUp(after3.totals.subtotalCents, 875));
   const t3 = await poll(m);
   const body3 = await m.repo.printBodyFor(TENANT, after3, t3!);
-  const offText = (await m.render.composeTicketSvg(body3.order, { timezone: TIMEZONE, copies: 2, copyRoles: ["kitchen", "register"], change: body3.change, revision: body3.revision })).lines.map((l) => l.text);
-  check("its register copy says 取消 九折 10% off", offText.includes("取消 九折 10% off"), offText.join(" | ").slice(-200));
+  const offText = (await m.render.composeTicketSvg(body3.order, { timezone: TIMEZONE, copies: 2, copyRoles: ["kitchen", "register"] })).lines.map((l) => l.text);
+  check("its register copy shows full price, no 九折 line", !offText.some((t) => t.includes("九折")) && offText.some((t) => t.includes("TOTAL")), offText.join(" | ").slice(-200));
   await fetchBody(m, t3!);
   await confirm(m, t3!);
-
-  // History says which edits were about 九折.
-  const view = (await m.repo.listOrderRevisions(TENANT, id))!;
-  const moves = view.edits.map((e) => (e as unknown as { discount?: { beforeCents: number; afterCents: number } | null }).discount ?? null);
-  check(
-    "History: the off edit and the on edit carry the discount, the dish edit does not (newest first)",
-    moves.length === 3 && moves[0]?.afterCents === 0 && (moves[0]?.beforeCents ?? 0) > 0 && moves[1] === null && moves[2]?.beforeCents === 0 && (moves[2]?.afterCents ?? 0) > 0,
-    JSON.stringify(moves),
-  );
 
   const nothing = await edit(m, id, 3, loaded(after3));
   check("the same lines and no flag again is no change", nothing.status === 422 && nothing.body.code === "no_changes");
@@ -770,9 +682,8 @@ async function s14_managerPin(m: Mods): Promise<void> {
   const lines = [...loaded(before), line(m, "egg-rolls")];
   const untouched = async (label: string) => {
     const now = (await m.repo.getOrderById(TENANT, id))!;
-    const { rows } = await q(m, "select count(*)::int as n from order_revisions where order_id = $1", [id]);
-    check(`${label}: no revision, order and print queue unchanged`,
-      JSON.stringify(now) === JSON.stringify(before) && rows[0].n === 0 && (await poll(m)) === null);
+    check(`${label}: order and print queue unchanged`,
+      JSON.stringify(now) === JSON.stringify(before) && (await poll(m)) === null);
   };
   const denied = (r: EditAnswer) => r.status === 403 && r.body.code === "pin_required";
 
@@ -816,14 +727,14 @@ async function s14_managerPin(m: Mods): Promise<void> {
   await withCookie(ok.approval, async () => {
     check("dry runs as often as needed", (await rawEdit(m, id, 0, lines, { dryRun: true })).status === 200 && (await rawEdit(m, id, 0, lines, { dryRun: true })).status === 200);
     const saved = await rawEdit(m, id, 0, lines);
-    check("the save goes through and queues its change ticket", saved.status === 200 && saved.body.revision === 1 && !!saved.body.changeTicketId);
+    check("the save goes through and queues its fresh ticket", saved.status === 200 && saved.body.revision === 1 && saved.body.reprinted === true);
     check("a second save on the same approval: 403", denied(await rawEdit(m, id, 1, loaded(before))));
     const replay = await rawEdit(m, id, 0, loaded(before));
     check("and passing the old revision only gets a conflict", replay.status === 409 && replay.body.code === "conflict");
   });
-  const { rows } = await q(m, "select actor, approved_by from order_revisions where order_id = $1", [id]);
-  check("one revision, approved_by manager-pin, actor still kitchen",
-    rows.length === 1 && rows[0].approved_by === "manager-pin" && rows[0].actor === "kitchen", JSON.stringify(rows));
+  const { rows } = await q(m, "select revision, last_edit_token from orders where id = $1", [id]);
+  check("revision 1, the save's token on the row, nothing in the history tables",
+    rows[0].revision === 1 && String(rows[0].last_edit_token).startsWith("pos-edit:") && (await historyRows(m, id)) === 0, JSON.stringify(rows));
   check("改單 prints", (await drain(m)) === 1);
 
   // --- the shared limit
@@ -841,16 +752,16 @@ async function s14_managerPin(m: Mods): Promise<void> {
   const ended = await m.orderAction.POST(kitchenRequest(`/api/kitchen/orders/${id}`, { method: "POST", body: JSON.stringify({ action: "end_edit" }) }), ctx(id));
   check("leaving the edit clears the approval", (ended.headers.get("set-cookie") ?? "").startsWith("nmc_edit_approval=; Path=/; Max-Age=0"));
 
-  // --- migration 020: an existing database gets the column, up, again and down
+  // --- migration 022: an existing database gets the column, up, again and down
   const sqlFile = (f: string) => readFile(join(process.cwd(), "src", "lib", "db", "migrations", f), "utf8");
   const has = async () =>
-    (await q(m, "select is_nullable, data_type from information_schema.columns where table_name = 'order_revisions' and column_name = 'approved_by'")).rows[0];
-  await q(m, await sqlFile("down_020_to_019.sql"));
-  check("down_020 drops approved_by", (await has()) === undefined);
-  await q(m, await sqlFile("020_order_revisions_approved_by.sql"));
-  await q(m, await sqlFile("020_order_revisions_approved_by.sql"));
+    (await q(m, "select is_nullable, data_type from information_schema.columns where table_name = 'orders' and column_name = 'last_edit_token'")).rows[0];
+  await q(m, await sqlFile("down_022_to_021.sql"));
+  check("down_022 drops last_edit_token", (await has()) === undefined);
+  await q(m, await sqlFile("022_edit_replaces.sql"));
+  await q(m, await sqlFile("022_edit_replaces.sql"));
   const col = await has();
-  check("020 adds it, nullable text, safe to run twice", col?.is_nullable === "YES" && col.data_type === "text");
+  check("022 adds it, nullable text, safe to run twice", col?.is_nullable === "YES" && col.data_type === "text");
 }
 
 async function main(): Promise<void> {
@@ -900,7 +811,6 @@ async function main(): Promise<void> {
     kitchenOrders: (await import("../src/app/api/kitchen/orders/route")) as unknown as Mods["kitchenOrders"],
     webOrders: (await import("../src/app/api/orders/route")) as unknown as Mods["webOrders"],
     edit: (await import("../src/app/api/kitchen/orders/[id]/edit/route")) as unknown as Mods["edit"],
-    revisions: (await import("../src/app/api/kitchen/orders/[id]/revisions/route")) as unknown as Mods["revisions"],
     manager: (await import("../src/app/api/kitchen/manager/route")) as unknown as Mods["manager"],
     orderAction: (await import("../src/app/api/kitchen/orders/[id]/route")) as unknown as Mods["orderAction"],
     print: (await import("../src/app/api/print/[secret]/route")) as unknown as Mods["print"],
@@ -915,11 +825,9 @@ async function main(): Promise<void> {
     await s5_storedPrices(m);
     await s6_unprinted(m);
     await s7_handedOver(m);
-    await s8_merge(m);
-    await s9_reprintChange(m);
+    await s8_twoEdits(m);
+    await s9_reprint(m);
     await s10_cases(m);
-    await s11_failure(m);
-    await s12_revisions(m);
     await s13_discount(m);
     await s14_managerPin(m);
   } finally {
@@ -934,7 +842,7 @@ async function main(): Promise<void> {
     console.log(`\n${failures} CHECK(S) FAILED`);
     process.exit(1);
   }
-  console.log("\n改單: edits are recorded, priced on the server, and reach the kitchen as change tickets ✓");
+  console.log("\n改單: an edit replaces the order, priced on the server, and reaches the kitchen as a fresh full ticket ✓");
 }
 
 main().catch((err) => {
