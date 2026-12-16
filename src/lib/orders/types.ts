@@ -321,24 +321,19 @@ export interface Order {
   /** The reason typed in the cancel dialog (migration 021), or null. */
   cancelReason?: string | null;
   /**
-   * 改單 (migration 017). The version the row holds: 0 as placed, +1 per saved
-   * edit. Earlier versions are in order_revisions.
+   * 改單. +1 per saved edit: the optimistic lock between two tablets and the
+   * manager-PIN approval's scope, nothing more. An edit replaces the order
+   * and keeps no history (docs/edit-order.md), so this is never shown.
    */
   revision: number;
-  /** When the last edit was saved, or null when never edited. */
-  editedAt: string | null;
   /**
-   * The revision the first kitchen ticket was handed to a printer at, or null
-   * when no body was ever offered (then an edit replaces the contents and
-   * prints no change ticket). See docs/edit-order.md.
+   * Non-null once the first kitchen ticket was handed to a printer, null while
+   * no body was ever offered (then an edit simply replaces the contents and
+   * queues nothing). See docs/edit-order.md.
    */
   ticketRevision: number | null;
-  /** A 改單 change ticket is waiting for, or being printed by, a printer. */
+  /** Legacy (pre-022): a change ticket is pending. Always false now. */
   changePending: boolean;
-  /** Board only: change tickets this order has caused (改 ×N). */
-  changeCount?: number;
-  /** Board only: a change ticket gave up without printing. */
-  changeFailed?: boolean;
 }
 
 /**

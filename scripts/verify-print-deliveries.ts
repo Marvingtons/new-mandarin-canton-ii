@@ -208,10 +208,10 @@ async function expireInFlight(deps: Deps, orderId: number): Promise<void> {
 
 /* --------------------------------------------------------- scenarios -- */
 
-// 17. 改單: a change ticket travels the same delivery machinery, and every
-// hand-over of it says which change ticket it carried.
-async function s17_changeTicketDelivery(h: Handlers, deps: Deps): Promise<void> {
-  console.log("\n17. a 改單 change ticket: labeled deliveries, held in-window, new identity on expiry, status untouched");
+// 17. 改單: the fresh full ticket an edit queues travels the 重印 delivery
+// machinery, and the board explains it as a reprint (never as "edited").
+async function s17_editReprintDelivery(h: Handlers, deps: Deps): Promise<void> {
+  console.log("\n17. a 改單 edit: a fresh full ticket as a 重印 copy, held in-window, new identity on expiry, status untouched");
   await reset(deps);
   const order = await seedOrder(deps);
   const p1 = await poll(h);
@@ -226,39 +226,40 @@ async function s17_changeTicketDelivery(h: Handlers, deps: Deps): Promise<void> 
     items: [...printed.items, { ...printed.items[0], itemId: "egg-rolls", nameEn: "Egg Rolls", nameZh: "春卷", unitCents: 350, lineCents: 350 }],
     totals: { subtotalCents: 2600, taxCents: 228, tipCents: 0, totalCents: 2828 },
     actor: "kitchen",
-    approvedBy: "manager-pin",
-    printChange: false,
-    staffNoteLine: null,
+    printTicket: false,
   });
-  const changeId = saved.kind === "saved" ? saved.changeTicketId : null;
-  check("the edit queues a change ticket", !!changeId, saved.kind);
+  check("the edit queues a fresh full ticket (a 重印 copy)", saved.kind === "saved" && saved.reprinted, saved.kind);
 
   const c1 = await poll(h);
   const held = await poll(h);
-  check("the change ticket is offered", c1.jobReady && !!c1.token);
+  check("the fresh ticket is offered", c1.jobReady && !!c1.token);
   check("a second poll inside its window is HELD", !held.jobReady);
   await expireInFlight(deps, order.id);
   const c2 = await poll(h);
   check("on expiry it is re-offered under a NEW identity", c2.jobReady && c2.token !== c1.token);
   check("the superseded handle is 410", (await getByToken(h, c1.token!)).status === 410);
   const { rows } = await deps.ordersPool().query(
-    `select id, change_ticket_id from print_deliveries where tenant_id = $1 and order_id = $2 and reason <> 'manual_reprint' order by offered_at asc, created_at asc`,
+    `select id, change_ticket_id, reason from print_deliveries where tenant_id = $1 and order_id = $2 order by offered_at asc, created_at asc`,
     [TENANT, order.id],
   );
   check(
-    "both change hand-overs name the change ticket; the first ticket's does not",
-    rows.length === 3 && rows[0].change_ticket_id === null && rows[1].change_ticket_id === changeId && rows[2].change_ticket_id === changeId,
-    rows.map((r) => r.change_ticket_id ?? "ticket").join(", "),
+    "no hand-over names a change ticket; one manual_reprint request row explains the copy",
+    rows.every((r) => r.change_ticket_id === null) && rows.filter((r) => r.reason === "manual_reprint").length === 1,
+    rows.map((r) => r.reason).join(", "),
   );
   check("the live body downloads", (await getByToken(h, c2.token!)).status === 200);
   await confirm(h, c2.token!);
   const after = (await deps.getOrderById(TENANT, order.id))!;
-  check("confirmed: the change pointer clears, status stays PRINTED, printed_at untouched", !after.changePending && after.status === "PRINTED" && after.printedAt === printed.printedAt);
+  check("confirmed: the reprint pointer clears, status stays PRINTED, printed_at untouched", !after.reprintPending && !after.changePending && after.status === "PRINTED" && after.printedAt === printed.printedAt);
   check("nothing further is offered", !(await poll(h)).jobReady);
   const board = await deps.listActiveOrders(TENANT, "2026-08-31", { includeCompleted: true });
   const card = board.find((o) => o.id === order.id);
-  check("the card counts 改 ×1", card?.changeCount === 1);
-  check("change hand-overs do not raise the 'more than one ticket' warning", card?.deliveryCount === 1, `deliveryCount=${card?.deliveryCount}`);
+  check("the card counts 重印 ×1, nothing about an edit", card?.reprintCount === 1 && !("changeCount" in (card ?? {})), `reprintCount=${card?.reprintCount}`);
+  const { rows: hist } = await deps.ordersPool().query(
+    `select (select count(*) from order_revisions where order_id = $1) + (select count(*) from order_change_tickets where order_id = $1) as n`,
+    [order.id],
+  );
+  check("nothing in the history tables", Number(hist[0].n) === 0);
 }
 
 // 1. Poll -> offer (D1) -> GET -> poll again within the window, no DELETE -> held.
@@ -779,7 +780,7 @@ async function main(): Promise<void> {
     await s14_ticketsFirst(route, deps);
     await s15_requestIdempotent(route, deps);
     await s16_noTableStillPrints(route, deps);
-    await s17_changeTicketDelivery(route, deps);
+    await s17_editReprintDelivery(route, deps);
   } finally {
     await closeOrdersPool();
     console.log("\nstopping postgres…");

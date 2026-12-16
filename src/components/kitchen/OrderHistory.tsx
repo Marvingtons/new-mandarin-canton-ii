@@ -338,7 +338,10 @@ export default function OrderHistory({
           {data?.orders.map((o) => {
             const open = expanded === o.id;
             const deliveries = o.deliveryCount ?? 0;
-            const multi = (o.fetchCount ?? 0) > 1 || deliveries > 1;
+            // More paper than its reprints explain: a 重印 is one request row
+            // plus one hand-over, so anything past that is a possible duplicate.
+            const reprints = o.reprintCount ?? 0;
+            const multi = (o.fetchCount ?? 0) > 1 + reprints || deliveries > 1 + 2 * reprints;
             const itemCount = o.items.reduce((n, l) => n + l.quantity, 0);
             // Void at a glance, nothing hidden: struck through and muted, the
             // amount still readable. Never a red fill (docs/kitchen-design.md).
@@ -380,12 +383,6 @@ export default function OrderHistory({
                   </span>
                   <span className="flex flex-wrap items-center gap-1 text-staff-caption text-staff-soft">
                     {deliveries > 0 && t("history.sent", { n: deliveries })}
-                    {/* 改單: opening the row shows each revision's diff (RevisionPanel). */}
-                    {o.revision > 0 && (
-                      <span data-history-edited={o.revision} className={`${ui.pill} bg-staff-ink text-staff-panel`}>
-                        {t("card.edited", { n: o.revision })}
-                      </span>
-                    )}
                     {multi && (
                       <span className={`${ui.pill} bg-staff-brand-tint text-staff-brand`}>
                         {t("card.multiDelivery", { d: deliveries, f: o.fetchCount ?? 0 })}

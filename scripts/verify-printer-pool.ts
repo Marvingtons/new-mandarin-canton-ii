@@ -511,15 +511,8 @@ async function s6_reprintAndChange(online: SimPrinter, store: SimPrinter): Promi
   store.status = "200 OK";
   await sleep(INTERVAL_MS * 2);
 
-  // 改單: an edit after it printed makes a change ticket.
-  const changeOn = async (): Promise<Station | null> => {
-    const { rows } = await db.query(
-      `select d.station from print_deliveries d where d.order_id = $1 and d.confirmed_at is not null
-         and d.change_ticket_id is not null order by d.confirmed_at desc limit 1`,
-      [id],
-    );
-    return rows[0]?.station ?? null;
-  };
+  // 改單: an edit after it printed queues a fresh full ticket, as a 重印 copy.
+  const changeOn = reprintedOn;
   const saveEdit = async (quantity: number): Promise<boolean> => {
     const { rows } = await db.query(`select revision from orders where id = $1`, [id]);
     const approval = await orderAction.POST(
@@ -546,13 +539,9 @@ async function s6_reprintAndChange(online: SimPrinter, store: SimPrinter): Promi
     const body = (await res.json()) as { ok: boolean };
     return body.ok;
   };
-  const changeDone = () =>
-    waitFor("change ticket", async () => {
-      const { rows } = await db.query(`select change_ticket_id from orders where id = $1`, [id]);
-      return rows[0].change_ticket_id === null;
-    });
+  const changeDone = reprintDone;
   // The last ticket printed was the reprint on online, so store is preferred:
-  // the change ticket still goes to the store printer, which printed it.
+  // the fresh ticket still goes to the store printer, which printed it.
   check("改單 saved", await saveEdit(2));
   await changeDone();
   check("改單, both healthy: the printer that printed the original (store)", (await changeOn()) === "store");

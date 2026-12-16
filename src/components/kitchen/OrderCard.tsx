@@ -6,7 +6,6 @@ import { formatCents } from "@/lib/money";
 import { formatPhoneNational } from "@/lib/phone";
 import { formatPickupTime } from "@/lib/orders/businessDate";
 import { isEditable, type Order } from "@/lib/orders/types";
-import RevisionPanel from "@/components/kitchen/RevisionPanel";
 import Icon from "@/components/kitchen/Icon";
 import { useKT } from "@/components/kitchen/KitchenI18n";
 import Button from "@/components/kitchen/ui/Button";
@@ -62,7 +61,6 @@ function OrderCard({
   // last word on a card left open past the 30 minutes.
   const [mountedAt] = useState(() => Date.now());
   const editable = isEditable(order, mountedAt);
-  const changeCount = order.changeCount ?? 0;
 
   const failed = order.status === "PRINT_FAILED";
   // A QUEUED order under an unavailable printer is WAITING, not stuck: the
@@ -81,7 +79,10 @@ function OrderCard({
   const fetchCount = order.fetchCount ?? 0;
   const deliveryCount = order.deliveryCount ?? 0;
   const reprintCount = order.reprintCount ?? 0;
-  const multiTicket = fetchCount > 1 || deliveryCount > 1;
+  // More paper than its reprints explain: a 重印 (staff's, or the fresh
+  // ticket an edit queues) is one request row plus one hand-over, so anything
+  // past that is a possible duplicate.
+  const multiTicket = fetchCount > 1 + reprintCount || deliveryCount > 1 + 2 * reprintCount;
   const itemCount = order.items.reduce((n, l) => n + l.quantity, 0);
 
   const enOnly = (
@@ -152,17 +153,6 @@ function OrderCard({
                 {t("card.reprinted", { n: reprintCount })}
               </span>
             )}
-            {changeCount > 0 && (
-              <span className={`${ui.pill} bg-staff-sunken text-staff-ink`} data-change-count={changeCount}>
-                <Icon name="pencil" size={16} />
-                {t("card.changes", { n: changeCount })}
-              </span>
-            )}
-            {order.revision > 0 && !onBoard && (
-              <span className={`${ui.pill} bg-staff-ink text-staff-panel`} data-revision={order.revision}>
-                {t("card.edited", { n: order.revision })}
-              </span>
-            )}
             {multiTicket && (
               <span className={`${ui.pill} bg-staff-brand-tint text-staff-brand`}>
                 {t("card.multiDelivery", { d: deliveryCount, f: fetchCount })}
@@ -229,21 +219,12 @@ function OrderCard({
           <span>{t("card.unconfirmed", { n: order.printAttempts })}</span>
         </p>
       )}
-      {order.changeFailed && (
-        <p data-change-failed className="mx-5 mb-3 flex items-start gap-2 rounded-staff-control bg-staff-brand px-3 py-2.5 text-staff-body font-semibold text-staff-on-brand">
-          <Icon name="alert" size={20} className="mt-0.5" />
-          <span>{t("card.changeFailed")}</span>
-        </p>
-      )}
       {waiting && (
         <p className="mx-5 mb-3 flex items-start gap-2 rounded-staff-control bg-staff-gold-tint px-3 py-2.5 text-staff-body font-medium text-staff-ink">
           <Icon name="clock" size={20} className="mt-0.5" />
           <span>{t("card.waiting")}</span>
         </p>
       )}
-
-      {/* ---- 改單 history (History only, an edited order) ---- */}
-      {!onBoard && order.revision > 0 && <RevisionPanel orderId={order.id} revision={order.revision} timezone={timezone} />}
 
       {/* ---- items ---- */}
       <ul className="flex-1 divide-y divide-staff-line border-t border-staff-line px-5">

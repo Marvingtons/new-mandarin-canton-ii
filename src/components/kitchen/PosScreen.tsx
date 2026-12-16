@@ -1022,7 +1022,7 @@ export default function PosScreen({
   const [confirmEdit, setConfirmEdit] = useState<{ preview: EditPreview | null; token: string } | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [editConflict, setEditConflict] = useState(false);
-  const [printChange, setPrintChange] = useState(false);
+  const [printTicket, setPrintTicket] = useState(false);
   /** The PIN approval ran out mid-edit: ask in place, then go on with this step. */
   const [pinAsk, setPinAsk] = useState<"preview" | "save" | null>(null);
   const editDone = editing?.status === "COMPLETED";
@@ -1048,7 +1048,7 @@ export default function PosScreen({
         ...(lunchOverride && hasLunchLine && !lunchNow ? { lunchOverride: true } : {}),
         // Always said: leaving it out means "keep", and null is how it comes off.
         discount: discountOn ? POS_DISCOUNT_ID : null,
-        ...(editDone && printChange ? { printChange: true } : {}),
+        ...(editDone && printTicket ? { printTicket: true } : {}),
         ...(dryRun ? { dryRun: true } : {}),
       }),
     });
@@ -1879,8 +1879,8 @@ export default function PosScreen({
           preview={confirmEdit.preview}
           web={editing.channel === "web"}
           done={editDone}
-          printChange={printChange}
-          onPrintChange={setPrintChange}
+          printTicket={printTicket}
+          onPrintTicket={setPrintTicket}
           saving={submitting}
           error={editError}
           reopen={editConflict}

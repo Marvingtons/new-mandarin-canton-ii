@@ -12,16 +12,18 @@ import ui from "@/components/kitchen/ui/ui.module.css";
  * 確認改單: before an edit is saved, exactly what the kitchen will receive.
  * Everything on it comes from the server's dry run (POST …/edit with
  * dryRun), so the blocks and the totals are the server's, not the tablet's
- * estimate. What prints depends on the order: a change ticket, nothing extra
- * (never printed yet: the first ticket carries the new contents), or, for a
- * done order, nothing unless staff turn "Print a change ticket" on.
+ * estimate. What prints depends on the order: a fresh full ticket of the new
+ * contents, nothing extra (never printed yet: the first ticket carries the
+ * new contents), or, for a done order, nothing unless staff turn "Print the
+ * ticket" on. The diff is shown here, once, and nowhere else: an edit
+ * replaces the order and leaves no record (docs/edit-order.md).
  */
 
 export interface EditPreview {
   diff: OrderLinesDiff;
   oldTotalCents: number;
   newTotalCents: number;
-  print: "change" | "replace" | "none";
+  print: "reprint" | "replace" | "none";
   /** 九折 turned on or off by this edit; it prints on the register copy only. */
   discount?: { beforeCents: number; afterCents: number } | null;
 }
@@ -31,8 +33,8 @@ export default function EditConfirmSheet({
   preview,
   web,
   done,
-  printChange,
-  onPrintChange,
+  printTicket,
+  onPrintTicket,
   saving,
   error,
   reopen = false,
@@ -44,10 +46,10 @@ export default function EditConfirmSheet({
   preview: EditPreview | null;
   /** A web order: the customer was quoted a total online. */
   web: boolean;
-  /** A COMPLETED order: printing the change ticket is opt-in. */
+  /** A COMPLETED order: printing the new ticket is opt-in. */
   done: boolean;
-  printChange: boolean;
-  onPrintChange: (value: boolean) => void;
+  printTicket: boolean;
+  onPrintTicket: (value: boolean) => void;
   saving: boolean;
   error: string | null;
   /** Another tablet saved first: the primary button reloads the order instead. */
@@ -56,7 +58,7 @@ export default function EditConfirmSheet({
   onClose: () => void;
 }) {
   const t = useKT();
-  const print = preview ? (done && printChange && preview.print === "none" ? "change" : preview.print) : null;
+  const print = preview ? (done && printTicket && preview.print === "none" ? "reprint" : preview.print) : null;
   return (
     <Dialog title={t("edit.confirm.title", { number: orderNumber })} onClose={onClose}>
       <div data-sheet="edit-confirm" className="flex flex-col gap-3">
@@ -64,18 +66,18 @@ export default function EditConfirmSheet({
         {preview && (
           <>
             <p className={ui.dialogText}>
-              {print === "change" ? t("edit.confirm.change") : print === "replace" ? t("edit.confirm.replace") : t("edit.confirm.none")}
+              {print === "reprint" ? t("edit.confirm.reprint") : print === "replace" ? t("edit.confirm.replace") : t("edit.confirm.none")}
             </p>
             {done && (
               <label className="flex min-h-12 items-center gap-3 text-staff-body font-semibold">
                 <input
                   type="checkbox"
-                  data-action="print-change"
-                  checked={printChange}
-                  onChange={(e) => onPrintChange(e.target.checked)}
+                  data-action="print-ticket"
+                  checked={printTicket}
+                  onChange={(e) => onPrintTicket(e.target.checked)}
                   className="size-6 accent-staff-brand"
                 />
-                {t("edit.confirm.printChange")}
+                {t("edit.confirm.printTicket")}
               </label>
             )}
             <div className="max-h-[42vh] overflow-y-auto">

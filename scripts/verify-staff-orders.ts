@@ -73,7 +73,6 @@ interface Mods {
   history: { GET: Handler };
   historyCsv: { GET: Handler };
   manager: { GET: Handler; POST: Handler; DELETE: Handler };
-  revisions: { GET: (r: Request, ctx: { params: Promise<{ id: string }> }) => Promise<Response> };
   print: {
     POST: (r: Request, ctx: { params: Promise<{ secret: string }> }) => Promise<Response>;
     GET: (r: Request, ctx: { params: Promise<{ secret: string }> }) => Promise<Response>;
@@ -1062,15 +1061,6 @@ async function s12_historyManagerPin(m: Mods): Promise<void> {
   check("  and carries no orders", !("orders" in listBody));
   const csv = await m.historyCsv.GET(kitchenRequest(`/api/kitchen/history/csv?${day}`));
   check("the CSV without it is a 401", csv.status === 401);
-  const revs = await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions`), ctx);
-  check("an order's revisions without it are a 401", revs.status === 401);
-  const reprint = await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions?view=reprint`), ctx);
-  const reprintBody = await json(reprint);
-  check(
-    "the board's 重印 view still answers, with change tickets only",
-    reprint.status === 200 && Array.isArray(reprintBody.changeTickets) && !("edits" in reprintBody) && !("original" in reprintBody),
-    JSON.stringify(reprintBody).slice(0, 160),
-  );
   const status = await json(await m.manager.GET(kitchenRequest("/api/kitchen/manager")));
   check("the tablet reads as locked", status.unlocked === false);
 
@@ -1092,7 +1082,6 @@ async function s12_historyManagerPin(m: Mods): Promise<void> {
   check("History with it is a 200", open.status === 200);
   check("  and slides the unlock (a fresh Set-Cookie)", (open.headers.get("set-cookie") ?? "").startsWith("nmc_manager="));
   check("the CSV with it is a 200", (await m.historyCsv.GET(kitchenRequest(`/api/kitchen/history/csv?${day}`))).status === 200);
-  check("revisions with it are a 200", (await m.revisions.GET(kitchenRequest(`/api/kitchen/orders/${id}/revisions`), ctx)).status === 200);
 
   const good = managerCookie;
   const [name, value] = [good.slice(0, good.indexOf("=")), good.slice(good.indexOf("=") + 1)];
@@ -1270,7 +1259,6 @@ async function main(): Promise<void> {
     history: (await import("../src/app/api/kitchen/history/route")) as unknown as Mods["history"],
     historyCsv: (await import("../src/app/api/kitchen/history/csv/route")) as unknown as Mods["historyCsv"],
     manager: (await import("../src/app/api/kitchen/manager/route")) as unknown as Mods["manager"],
-    revisions: (await import("../src/app/api/kitchen/orders/[id]/revisions/route")) as unknown as Mods["revisions"],
     print: (await import("../src/app/api/print/[secret]/route")) as unknown as Mods["print"],
   };
   kitchenCookie = `nmc_kitchen=${m.session.login(PASSWORD)}`;

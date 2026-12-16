@@ -474,6 +474,11 @@ alter table orders add column if not exists edited_at timestamptz;
 -- replaces the contents; once set, retries of that ticket render THAT
 -- revision and an edit prints a change ticket instead.
 alter table orders add column if not exists ticket_revision int;
+-- 022: the POS's key for the last Save press (idempotent retries). Since 022 an
+-- edit replaces the order and queues a fresh full ticket; nothing below this
+-- line in the 改單 block is written or read for display any more (see
+-- 022_edit_replaces.sql), it stays until a later migration drops it.
+alter table orders add column if not exists last_edit_token text;
 -- A change ticket waiting for, or being printed by, a printer: the id of its
 -- order_change_tickets row. Set by the save, cleared when it prints or gives up.
 alter table orders add column if not exists change_ticket_id uuid;

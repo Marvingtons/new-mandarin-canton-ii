@@ -25,12 +25,12 @@ import { maxStarPrntRows } from "@/lib/ticket/starprnt";
  * The hand-over takes it in one statement instead of rendering.
  *
  * CORRECTNESS RESTS ON THE FINGERPRINT, not on timing. It is the sha256 of
- * every input the render reads: the body printBodyFor chose (order, change
- * ticket, revision chip), timezone, copies, copy roles, segment and height cap.
+ * every input the render reads: the body printBodyFor chose (the order),
+ * timezone, copies, copy roles, segment and height cap.
  * The hand-over computes it from ITS inputs and uses the staged body only on
- * an exact match. An edit, a failover reroute (REROUTED FROM, the station), a
- * reprint chip: each changes the fingerprint, and the hand-over renders as
- * before. Nothing printed can differ from what a render at hand-over would
+ * an exact match. An edit (new items, revision + 1), a failover reroute
+ * (REROUTED FROM, the station): each changes the fingerprint, and the
+ * hand-over renders as before. Nothing printed can differ from what a render at hand-over would
  * have produced.
  *
  * WHAT DOES NOT CHANGE. Same bytes, same copies, same buzzer, the same one
@@ -90,8 +90,6 @@ function renderArgs(timezone: string, body: PrintBody, segment: number) {
       timezone,
       copies: ticketCopies(),
       copyRoles: ticketCopyRoles(),
-      change: body.change,
-      revision: body.revision,
     },
     job: {
       format: "starprnt" as const,
@@ -132,8 +130,8 @@ export async function prerenderTicket(
   order: Order,
 ): Promise<void> {
   const started = Date.now();
-  // No delivery yet: the body a first offer will carry (current revision, no
-  // change ticket, no chip). Reads nothing from the database for a new order.
+  // No delivery yet: the body a first offer will carry. Reads nothing from
+  // the database.
   const body = await printBodyFor(tenant.tenantId, order, null);
   // Independent: the fingerprint reads the inputs, the render produces the bytes.
   const [fingerprint, ticket] = await Promise.all([

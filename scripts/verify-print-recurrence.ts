@@ -395,7 +395,7 @@ interface ReportDeps {
  */
 async function slowConfirmChange(h: Handlers, repo: Repo, businessDate: string): Promise<Result> {
   const order = await seedOrder(repo, businessDate);
-  console.log(`\n── 改單 change ticket: printed order edited, change DELETE after 45s (${order.orderNumber})`);
+  console.log(`\n── 改單 edit: printed order edited, fresh ticket's DELETE after 45s (${order.orderNumber})`);
   const first = await poll(h);
   await fetchJob(h);
   await confirm(h, first.token!);
@@ -406,12 +406,10 @@ async function slowConfirmChange(h: Handlers, repo: Repo, businessDate: string):
     items: [...order.items, { ...order.items[0], itemId: "egg-rolls", nameEn: "Egg Rolls", nameZh: "春卷", quantity: 1, unitCents: 350, lineCents: 350 }],
     totals: { subtotalCents: 4850, taxCents: 424, tipCents: 0, totalCents: 5274 },
     actor: "kitchen",
-    approvedBy: "manager-pin",
-    printChange: false,
-    staffNoteLine: null,
+    printTicket: false,
   });
-  if (saved.kind !== "saved" || !saved.changeTicket) {
-    return { name: "改單 change ticket slow confirm", passed: false, detail: `edit: ${saved.kind}` };
+  if (saved.kind !== "saved" || !saved.reprinted) {
+    return { name: "改單 edit slow confirm", passed: false, detail: `edit: ${saved.kind}` };
   }
 
   const t0 = Date.now();
@@ -425,7 +423,7 @@ async function slowConfirmChange(h: Handlers, repo: Repo, businessDate: string):
       handovers++;
       const bytes = await fetchJob(h);
       token = answer.token ?? token;
-      console.log(`   ${elapsed(t0)}  POST -> jobReady:true   GET -> ${bytes} bytes   CHANGE HAND-OVER #${handovers}`);
+      console.log(`   ${elapsed(t0)}  POST -> jobReady:true   GET -> ${bytes} bytes   EDIT TICKET HAND-OVER #${handovers}`);
     }
     if (!confirmed && token && Date.now() - t0 >= CONFIRM_AFTER_MS) {
       const status = await confirm(h, token);
@@ -436,8 +434,8 @@ async function slowConfirmChange(h: Handlers, repo: Repo, businessDate: string):
   }
   const final = await repo.getOrderByNumber(TENANT, businessDate, order.orderNumber);
   return {
-    name: "改單 change ticket slow confirm (2 copies, DELETE at 45s)",
-    passed: handovers === 1 && final?.status === "PRINTED" && final.changePending === false,
+    name: "改單 edit's fresh ticket slow confirm (2 copies, DELETE at 45s)",
+    passed: handovers === 1 && final?.status === "PRINTED" && final.reprintPending === false,
     detail: `${handovers} hand-over(s), final status ${final?.status ?? "?"}, change pending ${final?.changePending} — expected 1, PRINTED, false`,
   };
 }

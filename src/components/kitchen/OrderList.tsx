@@ -148,10 +148,10 @@ export default function OrderList({
         <ReprintDialog
           order={dialog.order}
           onClose={() => setDialog(null)}
-          onReprint={(station, changeTicketId) => {
+          onReprint={(station) => {
             const order = dialog.order;
             setDialog(null);
-            void act(order, "reprint", { station, changeTicketId }).then(done);
+            void act(order, "reprint", { station }).then(done);
           }}
         />
       )}

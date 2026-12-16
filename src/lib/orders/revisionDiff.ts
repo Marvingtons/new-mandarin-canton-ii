@@ -1,17 +1,14 @@
 /**
  * 改單 EDIT ORDER: what changed between two versions of an order's lines.
  *
- * This is the whole content of a CHANGE TICKET. The kitchen may already be
- * cooking the first ticket, so an edit never prints a second full ticket (that
- * reads as a new order and the wok makes two). It prints only the difference,
- * under the original number. See docs/edit-order.md.
+ * Shown ONCE, on the POS confirm sheet before the save, so staff see what
+ * they are about to change. Nothing stores or prints it: an edit replaces the
+ * order and the kitchen gets a fresh full ticket (docs/edit-order.md).
  *
  * PURE AND DETERMINISTIC. No clock, no ids, no menu lookup: the same two line
- * lists always give the same diff in the same order, because the diff is
- * stored with the print request and a 重印 of a change ticket must be
- * byte-identical to the first one. Client-safe (no `server-only`): the POS
- * confirm sheet previews the same function the server stores, but the server's
- * copy is the one that prints.
+ * lists always give the same diff in the same order. Client-safe (no
+ * `server-only`): the POS previews the same function the server's dry run
+ * answers with, and the server's answer is the one the sheet shows.
  *
  * HOW LINES ARE MATCHED. A line's identity is (itemId, sizeId, sorted
  * modifierIds, note). Lines with the same identity are one dish however the
@@ -32,7 +29,6 @@
  * unit price instead of a size.
  */
 
-import type { DiscountChange } from "@/lib/orders/discount";
 import type { OrderLine } from "@/lib/orders/types";
 
 /** Which attributes of a paired line moved. */
@@ -53,33 +49,6 @@ export interface OrderLinesDiff {
   changed: ChangedLine[];
   /** Dishes untouched by the edit, counted by quantity, as the board counts items. */
   unchangedCount: number;
-}
-
-/**
- * What a change ticket prints, as stored on its print request. Everything the
- * renderer needs, frozen at save time, so a reprint does not recompute.
- */
-export interface OrderChangeTicket {
-  /** The revision this ticket brings the kitchen up to (orders.revision after the save). */
-  revision: number;
-  /** The revision the kitchen's paper was at before (usually revision - 1; more after a merge). */
-  fromRevision: number;
-  /** When the edit was saved, ISO-8601. Printed in the header. */
-  savedAt: string;
-  diff: OrderLinesDiff;
-  oldTotalCents: number;
-  newTotalCents: number;
-  /**
-   * 九折 turned on or off by this edit (lib/orders/discount.ts). Money only:
-   * the register copy prints it; a change ticket that carries nothing else
-   * prints no kitchen copy at all.
-   */
-  discount?: DiscountChange;
-}
-
-/** A change ticket with no dish in it, only 九折 on or off: register copy only. */
-export function isDiscountOnlyChange(change: OrderChangeTicket | null | undefined): boolean {
-  return !!change && !!change.discount && isEmptyDiff(change.diff);
 }
 
 function noteOf(line: OrderLine): string {

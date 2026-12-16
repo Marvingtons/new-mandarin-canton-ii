@@ -1,5 +1,63 @@
 # 改單 Edit order
 
+## As of 2026-12-16: an edit replaces the order
+
+The owner's instruction (2026-12-16, with photos of the tickets and the
+kitchen screen): **no "modified" marks anywhere.** Not on paper, not on the
+board, not in History. The moment an order changes, the new contents are the
+order; nothing records that it was ever different.
+
+What the system does now:
+
+- **Save** writes the new lines and totals on the order row and bumps
+  `orders.revision` (kept only as the lock between two tablets and the scope
+  of the manager-PIN approval). Nothing is written to `order_revisions` or
+  `order_change_tickets`.
+- **The kitchen gets a fresh full ticket** of the new contents, queued exactly
+  as a 重印 copy (`manual_reprint` request row, same claim / confirm / failover
+  path), under the same number. No 改單 CHANGE ticket, no 已改 REVISED chip; a
+  retry, a 重印 and the edit's own ticket all render the row as it is now
+  (`printBodyFor` returns the order, nothing else).
+- **When the first ticket was never handed over** (printer offline, queued,
+  or `PRINT_FAILED`), nothing extra is queued: the first ticket the kitchen
+  sees already carries the new contents. **Handed over but unconfirmed** and
+  still inside its delivery window: the edit is refused with
+  `409 change_printing` ("此單正在列印，請稍後再試"), the rule 重印 follows since
+  A-001; once the window has passed, the retry itself carries the new
+  contents and nothing extra is queued. A **COMPLETED** order (within 30
+  minutes) records the edit and prints nothing unless staff turn on
+  `重印整張單 Print the ticket` on the confirm sheet.
+- **The confirm sheet** still shows the server's dry-run diff (+ / - / 改,
+  totals before → after) before the save, so staff see what they are about
+  to change. That is the only place a diff appears; it is not stored.
+- **Idempotency**: `orders.last_edit_token` (migration 022) holds the POS's
+  key for the last Save press; a retry or double tap with the same token gets
+  that save's answer (`duplicate: true`) and never a second ticket.
+- **Removed**: `GET …/revisions`, the History card's 修改紀錄 panel, the
+  `已改 ×N` / `改單 ×N` pills, the "change failed" banner, the 重印 dialog's
+  change-ticket choice and `changeTicketId`, the change-ticket renderer and
+  `ticket:change-sample`, the unprinted-change alert in the cron, and the
+  web order's "edited by staff, was $X" staff note.
+- **Left in place, dormant**: the tables `order_revisions` and
+  `order_change_tickets`, and the `change_ticket_id` columns on `orders` and
+  `print_deliveries` (the claim / confirm bookkeeping still names them, always
+  NULL now). Drop them in a later migration once no change ticket is pending
+  anywhere. The board's "more than one ticket" warning now counts paper
+  beyond what the order's reprints explain (each 重印 is one request row and
+  one hand-over), so an edited order is not flagged.
+- **Migration 022** (`022_edit_replaces.sql`, `down_022_to_021.sql`): run
+  before deploying the code, as with 017 / 021.
+- **Tests**: `verify:edit-order` rewritten for these rules (120 checks);
+  `verify:print-deliveries` scenario 17, `verify:print-recurrence`,
+  `verify:print-prerender` and `verify:printer-pool` scenario 6 adapted;
+  `tests/e2e/kitchen-edit-order.spec.ts` and `kitchen-pos-discount.spec.ts`
+  assert the absence of every mark.
+
+Everything below this line is the original 2026-11 design, kept for the
+record: it describes change tickets and edit history, which no longer exist.
+
+---
+
 Staff reopen an order from the board, change it on the POS, and the kitchen
 gets a **change ticket** that lists only the differences, under the original
 number. Designed in Phase 1 (this document, the mockups and the ticket PNGs,

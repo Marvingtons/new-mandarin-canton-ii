@@ -119,7 +119,7 @@ interface LiveValue {
   act: (
     order: OrderRef,
     action: OrderAction,
-    extra?: { note?: string; station?: Station; changeTicketId?: string },
+    extra?: { note?: string; station?: Station },
   ) => Promise<boolean>;
   /**
    * 取消 with the manager PIN. Not optimistic: the dialog stays open until
@@ -454,7 +454,6 @@ export function KitchenLiveProvider({
             action,
             ...(extra?.note ? { note: extra.note } : {}),
             ...(extra?.station ? { station: extra.station } : {}),
-            ...(extra?.changeTicketId ? { changeTicketId: extra.changeTicketId } : {}),
           }),
         });
         if (res.status === 401) {
